@@ -1,0 +1,443 @@
+import AppKit
+import Carbon.HIToolbox
+
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    static var strong: AppDelegate?
+
+    private var statusItem: NSStatusItem!
+    private var hotKeysEnabled = true
+    private var menuRefs: [String: NSMenuItem] = [:]
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        if let button = statusItem.button {
+            button.image = NSImage(systemSymbolName: "crop", accessibilityDescription: "SnipSpot")
+            button.toolTip = "SnipSpot for macOS（F1 截屏 · F3 贴图）"
+        }
+        AppDelegate.strong = self
+        buildMenu()
+        registerHotKeys()
+        Log.write("启动；快捷键通道=\(HotKeyCenter.shared.mode)；辅助功能=\(HotKeyCenter.accessibilityTrusted)；屏幕录制=\(ScreenCapturer.hasPermission())")
+        if !HotKeyCenter.accessibilityTrusted {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { HotKeyCenter.promptAccessibility() }
+        }
+
+        if let i = CommandLine.arguments.firstIndex(of: "--quit-after"),
+           i + 1 < CommandLine.arguments.count,
+           let secs = Double(CommandLine.arguments[i + 1]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + secs) { NSApp.terminate(nil) }
+        }
+        if CommandLine.arguments.contains("--request-permissions") {
+            ScreenCapturer.requestPermission()
+            HotKeyCenter.promptAccessibility()
+            Log.write("已请求屏幕录制 + 辅助功能权限")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { NSApp.terminate(nil) }
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-key"),
+           i + 2 < CommandLine.arguments.count,
+           let code = UInt16(CommandLine.arguments[i + 1]),
+           let mods = UInt64(CommandLine.arguments[i + 2]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                let down = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: true)
+                down?.flags = CGEventFlags(rawValue: mods)
+                down?.post(tap: .cgSessionEventTap)
+                let up = CGEvent(keyboardEventSource: nil, virtualKey: code, keyDown: false)
+                up?.flags = CGEventFlags(rawValue: mods)
+                up?.post(tap: .cgSessionEventTap)
+                print("已模拟按键 keyCode=\(code) flags=\(mods)")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { NSApp.terminate(nil) }
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--menu-action"),
+           i + 1 < CommandLine.arguments.count, let idx = Int(CommandLine.arguments[i + 1]) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                print("performActionForItem(at: \(idx)) → \(String(describing: self.statusItem.menu?.performActionForItem(at: idx)))")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 14) { NSApp.terminate(nil) }
+            return
+        }
+        if CommandLine.arguments.contains("--open-menu") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                print("performClick → \(String(describing: self.statusItem.button?.performClick(nil)))")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { NSApp.terminate(nil) }
+            return
+        }
+        if CommandLine.arguments.contains("--test-autocopy") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                CaptureController.shared.start(mode: .autoCopy)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) { NSApp.terminate(nil) }
+            return
+        }
+        if CommandLine.arguments.contains("--test-quicksave") {
+            CaptureController.shared.quickSave()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) {
+                print("历史：\(History.count()) 张")
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-flow") {
+            testFlow()
+            return
+        }
+        if CommandLine.arguments.contains("--dump-menu") {
+            dumpMenu()
+            NSApp.terminate(nil)
+            return
+        }
+        if CommandLine.arguments.contains("--selftest") {
+            CaptureController.shared.selfTest()
+        } else if CommandLine.arguments.contains("--demo") {
+            CaptureController.shared.startDemo(editMode: false)
+        } else if CommandLine.arguments.contains("--demo-edit") {
+            CaptureController.shared.startDemo(editMode: true)
+        }
+    }
+
+    func applicationWillTerminate(_ notification: Notification) {
+        CaptureController.shared.cancel()
+        HotKeyCenter.shared.unregisterAll()
+        if let item = statusItem {
+            item.menu = nil
+            NSStatusBar.system.removeStatusItem(item)
+        }
+        statusItem = nil
+        for w in PinWindow.all { w.orderOut(nil) }
+        PinWindow.all.removeAll()
+    }
+
+    // MARK: - 菜单
+
+    private func keyEquivalent(_ scalar: UInt32, _ mask: NSEvent.ModifierFlags) -> (String, NSEvent.ModifierFlags) {
+        (String(UnicodeScalar(scalar)!), mask)
+    }
+
+    @discardableResult
+    private func addItem(_ menu: NSMenu, _ title: String, _ id: String,
+                         _ action: Selector,
+                         fn: (String, NSEvent.ModifierFlags)? = nil) -> NSMenuItem {
+        let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+        item.target = self
+        if let (eq, mask) = fn {
+            item.keyEquivalent = eq
+            item.keyEquivalentModifierMask = mask
+        }
+        menu.addItem(item)
+        menuRefs[id] = item
+        return item
+    }
+
+    private func buildMenu() {
+        let menu = NSMenu()
+        menuRefs.removeAll()
+
+        addItem(menu, "截屏", "shot", #selector(takeShot),
+                fn: keyEquivalent(UInt32(NSF1FunctionKey), []))
+        addItem(menu, "截屏并自动复制", "autocopy", #selector(takeShotAndCopy),
+                fn: keyEquivalent(UInt32(NSF1FunctionKey), .command))
+        addItem(menu, "自定义截屏", "quicksave", #selector(quickSave),
+                fn: keyEquivalent(UInt32(NSF1FunctionKey), .shift))
+        menu.addItem(.separator())
+
+        addItem(menu, "贴图", "pin", #selector(pinClipboard),
+                fn: keyEquivalent(UInt32(NSF3FunctionKey), []))
+        addItem(menu, pinToggleTitle, "togglepins", #selector(togglePins),
+                fn: keyEquivalent(UInt32(NSF3FunctionKey), .shift))
+        addItem(menu, groupSwitchTitle, "switchgroup", #selector(switchPinGroup),
+                fn: keyEquivalent(UInt32(NSF3FunctionKey), .command))
+        addItem(menu, "清空截屏历史（\(History.count()) 张）", "clearhistory", #selector(clearHistory))
+        menu.addItem(.separator())
+
+        let disable = addItem(menu, "禁用快捷键", "disablehotkeys", #selector(toggleHotKeys))
+        disable.state = hotKeysEnabled ? .off : .on
+        menu.addItem(.separator())
+
+        addItem(menu, "把 F1/F3 设为标准功能键…", "stdfn", #selector(setStandardFunctionKeys))
+        addItem(menu, "快捷键诊断…", "diag", #selector(showDiagnostics))
+        addItem(menu, "检查屏幕录制权限…", "perm", #selector(checkPermission))
+        addItem(menu, "关于 SnipSpot", "about", #selector(showAbout))
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
+
+        statusItem.menu = menu
+    }
+
+    private var pinToggleTitle: String {
+        PinManager.pinsHidden ? "显示所有贴图" : "隐藏所有贴图"
+    }
+
+    private var groupSwitchTitle: String {
+        let next = (PinManager.currentGroup + 1) % PinManager.groupCount
+        return "切换到另一贴图组（当前第 \(PinManager.currentGroup + 1) 组 → 第 \(next + 1) 组）"
+    }
+
+    private func refreshMenu() {
+        menuRefs["togglepins"]?.title = pinToggleTitle
+        menuRefs["switchgroup"]?.title = groupSwitchTitle
+        menuRefs["clearhistory"]?.title = "清空截屏历史（\(History.count()) 张）"
+        menuRefs["disablehotkeys"]?.state = hotKeysEnabled ? .off : .on
+    }
+
+    // MARK: - 快捷键
+
+    private func registerHotKeys() {
+        guard hotKeysEnabled else { return }
+        HotKeyCenter.shared.apply([
+            .init(keyCode: KeyCode.f1, modifiers: Mods.none, name: "F1") { [weak self] in
+                self?.takeShot()
+            },
+            .init(keyCode: KeyCode.f1, modifiers: Mods.cmd, name: "⌘F1") { [weak self] in
+                self?.takeShotAndCopy()
+            },
+            .init(keyCode: KeyCode.f1, modifiers: Mods.shift, name: "⇧F1") { [weak self] in
+                self?.quickSave()
+            },
+            .init(keyCode: KeyCode.f3, modifiers: Mods.none, name: "F3") { [weak self] in
+                self?.pinClipboard()
+            },
+            .init(keyCode: KeyCode.f3, modifiers: Mods.shift, name: "⇧F3") { [weak self] in
+                self?.togglePins()
+            },
+            .init(keyCode: KeyCode.f3, modifiers: Mods.cmd, name: "⌘F3") { [weak self] in
+                self?.switchPinGroup()
+            },
+            // 备用：F 键被亮度/桌面占用时的替代组合
+            .init(keyCode: KeyCode.s, modifiers: Mods.option | Mods.shift, name: "⌥⇧S") { [weak self] in
+                self?.takeShot()
+            },
+            .init(keyCode: KeyCode.p, modifiers: Mods.option | Mods.shift, name: "⌥⇧P") { [weak self] in
+                self?.pinClipboard()
+            }
+        ])
+        if !HotKeyCenter.shared.failedNames.isEmpty,
+           ProcessInfo.processInfo.environment["SNIPLITE_DEBUG"] != nil {
+            FileHandle.standardError.write("热键注册失败：\(HotKeyCenter.shared.failedNames)\n".data(using: .utf8)!)
+        }
+    }
+
+    @objc private func toggleHotKeys() {
+        Log.write("动作：禁用快捷键 → \(!hotKeysEnabled ? "将禁用" : "将启用")")
+        hotKeysEnabled.toggle()
+        if hotKeysEnabled {
+            registerHotKeys()
+        } else {
+            HotKeyCenter.shared.unregisterAll()
+        }
+        refreshMenu()
+    }
+
+    // MARK: - 动作
+
+    @objc private func takeShot() {
+        Log.write("动作：截屏（F1）")
+        CaptureController.shared.start(mode: .normal)
+    }
+
+    @objc private func takeShotAndCopy() {
+        Log.write("动作：截屏并自动复制（⌘F1）")
+        CaptureController.shared.start(mode: .autoCopy)
+    }
+
+    @objc private func quickSave() {
+        Log.write("动作：自定义截屏（⇧F1）")
+        CaptureController.shared.quickSave()
+    }
+
+    @objc private func pinClipboard() {
+        Log.write("动作：贴图（F3）")
+        PinManager.pinFromPasteboard()
+        refreshMenu()
+    }
+
+    @objc private func togglePins() {
+        Log.write("动作：隐藏/显示贴图（⇧F3）")
+        PinManager.toggleAll()
+        refreshMenu()
+    }
+
+    @objc private func switchPinGroup() {
+        Log.write("动作：切换贴图组（⌘F3）")
+        PinManager.switchGroup()
+        refreshMenu()
+    }
+
+    @objc private func clearHistory() {
+        Log.write("动作：清空截屏历史")
+        let n = History.clear()
+        refreshMenu()
+        let a = NSAlert()
+        a.messageText = n > 0 ? "已清空 \(n) 张截屏历史" : "截屏历史是空的"
+        a.informativeText = n > 0
+            ? "文件都在 ~/Library/Application Support/SnipSpot/history，已全部删除。"
+            : "每次出图都会在这里留一份 PNG，最多 50 张。"
+        a.runModal()
+    }
+
+    /// 把系统开关"将 F1、F2 等键用作标准功能键"打开，之后 F1/F3 不再发亮度、调度中心，
+    /// 直接作为普通功能键，快捷键就能直接按（不用再按 Fn）。
+    @objc private func setStandardFunctionKeys() {
+        let a = NSAlert()
+        a.messageText = "把 F1/F3 变成标准功能键？"
+        a.informativeText = """
+        开启后按 F1、F2、F3 不再调亮度、开调度中心，而是直接当功能键用，SnipSpot 的快捷键就能一按就响。
+
+        代价是：调亮度要按 Fn+F1 / Fn+F2，看调度中心要按 Fn+F3（触控板四指上滑仍可用）。
+        随时可以在"系统设置 → 键盘"里改回来。
+        """
+        a.addButton(withTitle: "开启")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/bin/defaults")
+        p.arguments = ["write", "NSGlobalDomain", "com.apple.keyboard.fnState", "-bool", "true"]
+        try? p.run()
+        p.waitUntilExit()
+        Log.write("已开启标准功能键（com.apple.keyboard.fnState=true）")
+        NSSound(named: "Glass")?.play()
+    }
+
+    @objc private func showDiagnostics() {
+        let hk = HotKeyCenter.shared
+        let a = NSAlert()
+        a.messageText = "快捷键诊断"
+        a.informativeText = """
+        快捷键通道：\(hk.mode)
+        已注册：\(hk.registeredNames.joined(separator: "、"))\(hk.registeredNames.isEmpty ? "（无）" : "")
+        注册失败：\(hk.failedNames.isEmpty ? "无" : hk.failedNames.joined(separator: "、"))
+        辅助功能权限：\(HotKeyCenter.accessibilityTrusted ? "已授权" : "未授权")
+        屏幕录制权限：\(ScreenCapturer.hasPermission() ? "已授权" : "未授权")
+        截屏历史：\(History.count()) 张
+
+        F1/F3 默认是亮度、调度中心键：要么按 Fn+F1，要么在"键盘"设置里把 F1、F2 设为标准功能键。
+        日志文件：~/Library/Application Support/SnipSpot/events.log
+        """
+        a.addButton(withTitle: "打开辅助功能设置")
+        a.addButton(withTitle: "打开键盘设置")
+        a.addButton(withTitle: "好")
+        let r = a.runModal()
+        if r == .alertFirstButtonReturn,
+           let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            NSWorkspace.shared.open(url)
+        } else if r == .alertSecondButtonReturn,
+                  let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    @objc private func checkPermission() {
+        if ScreenCapturer.hasPermission() {
+            let a = NSAlert()
+            a.messageText = "屏幕录制权限正常"
+            a.informativeText = "可以直接用 F1 截图了。"
+            a.runModal()
+        } else {
+            ScreenCapturer.requestPermission()
+            let a = NSAlert()
+            a.messageText = "还没有屏幕录制权限"
+            a.informativeText = "请在“系统设置 → 隐私与安全性 → 屏幕录制”中勾选 SnipSpot，然后重启程序。"
+            a.addButton(withTitle: "打开系统设置")
+            a.addButton(withTitle: "好")
+            if a.runModal() == .alertFirstButtonReturn,
+               let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture") {
+                NSWorkspace.shared.open(url)
+            }
+        }
+    }
+
+    private func dumpMenu() {
+        guard let menu = statusItem.menu else { return }
+        for item in menu.items {
+            if item.isSeparatorItem { print("----"); continue }
+            var mods = ""
+            let m = item.keyEquivalentModifierMask
+            if m.contains(.control) { mods += "⌃" }
+            if m.contains(.option) { mods += "⌥" }
+            if m.contains(.shift) { mods += "⇧" }
+            if m.contains(.command) { mods += "⌘" }
+            let key: String
+            if item.keyEquivalent.isEmpty {
+                key = ""
+            } else if let sc = item.keyEquivalent.unicodeScalars.first, sc.value >= 0xF704 {
+                key = "Fn(\(sc.value))"
+            } else {
+                key = item.keyEquivalent.uppercased()
+            }
+            let state = item.state == .on ? " [✓]" : ""
+            print("\(item.title)\(state)   →  \(mods)\(key)")
+        }
+        print("\n热键注册：\(HotKeyCenter.shared.registeredNames)  失败：\(HotKeyCenter.shared.failedNames)")
+        print("截屏历史：\(History.count()) 张")
+    }
+
+    private func testFlow() {
+        func img(_ color: NSColor) -> NSImage {
+            let i = NSImage(size: NSSize(width: 40, height: 30))
+            i.lockFocus()
+            color.setFill()
+            NSRect(x: 0, y: 0, width: 40, height: 30).fill()
+            i.unlockFocus()
+            return i
+        }
+        let before = History.count()
+        History.add(img(.systemRed))
+        History.add(img(.systemBlue))
+        print("历史：\(before) → \(History.count())")
+
+        let screen = NSScreen.main!
+        PinManager.pin(image: img(.systemGreen), at: NSPoint(x: 200, y: 200), screen: screen)
+        PinManager.pin(image: img(.systemYellow), at: NSPoint(x: 300, y: 300), screen: screen)
+        print("贴图窗口数：\(PinWindow.all.count)，第1组：\(PinManager.pinCount(inGroup: 0))")
+
+        print("↧ 隐藏：", PinManager.toggleAll(), "→ 隐藏态 \(PinManager.pinsHidden)，可见 \(PinWindow.all.filter { $0.isVisible }.count)")
+        print("↥ 显示：", PinManager.toggleAll(), "→ 隐藏态 \(PinManager.pinsHidden)，可见 \(PinWindow.all.filter { $0.isVisible }.count)")
+
+        let g = PinManager.switchGroup()
+        print("切组后当前组：第 \(g + 1) 组，本组贴图 \(PinManager.pinCount(inGroup: g))，可见 \(PinWindow.all.filter { $0.isVisible }.count)")
+        _ = PinManager.switchGroup()
+        print("再切一组回到第 \(PinManager.currentGroup + 1) 组")
+
+        let n = History.clear()
+        print("清空历史：删除 \(n) 张，剩余 \(History.count())")
+        print("屏幕录制权限：\(ScreenCapturer.hasPermission())")
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
+    }
+
+    @objc private func showAbout() {
+        let a = NSAlert()
+        a.messageText = "snipspot 1.1"
+        a.informativeText = """
+        参考开源项目 MrTangLuyao/sniplite 的交互，用 Swift + ScreenCaptureKit 原生实现的 macOS 版本。
+
+        截屏 F1 · 截屏并自动复制 ⌘F1 · 自定义截屏 ⇧F1
+        贴图 F3 · 隐藏/显示所有贴图 ⇧F3 · 切换贴图组 ⌘F3
+
+        F1 默认是亮度键：按 Fn+F1，或在“系统设置 → 键盘”里把 F1、F2 设为标准功能键。
+        截图界面：拖动框选，双击全屏，回车复制，⌘S 保存，⌘T 贴图，Esc 退出。
+        """
+        a.runModal()
+    }
+}
+
+// 只允许一个实例在跑，避免出现两个托盘图标、快捷键互相抢
+if let bid = Bundle.main.bundleIdentifier {
+    let others = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
+        .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
+    if !others.isEmpty {
+        exit(0)
+    }
+}
+
+MainActor.assumeIsolated {
+    let app = NSApplication.shared
+    let delegate = AppDelegate()
+    app.delegate = delegate
+    app.setActivationPolicy(.accessory)
+    app.run()
+}

@@ -68,9 +68,14 @@ enum ScreenCapturer {
             guard let display = content.displays.first(where: { $0.displayID == displayID }) else { continue }
 
             let filter = SCContentFilter(display: display, excludingWindows: [])
-            // 不指定宽高：让系统按显示器原生像素输出，避免 Retina 下被二次缩放
             let cfg = SCStreamConfiguration()
             cfg.showsCursor = false
+            // 关键：不指定宽高时系统会按 1920x1080 输出，Retina 屏上会被拉大 → 截图发虚。
+            // 这里按物理像素（点尺寸 × backingScaleFactor）取满分辨率。
+            let pxScale = screen.backingScaleFactor > 0 ? screen.backingScaleFactor : 2
+            cfg.width = max(1, Int((screen.frame.width * pxScale).rounded()))
+            cfg.height = max(1, Int((screen.frame.height * pxScale).rounded()))
+            cfg.scalesToFit = false
             cfg.captureResolution = .best
 
             guard let cg = try? await SCScreenshotManager.captureImage(contentFilter: filter,

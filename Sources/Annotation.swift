@@ -88,8 +88,7 @@ enum AnnotationRenderer {
                 if let src = mosaicSource, let ctx = NSGraphicsContext.current {
                     ctx.saveGraphicsState()
                     NSBezierPath(rect: r).addClip()
-                    src.draw(in: imageFrame, from: .zero, operation: .sourceOver,
-                             fraction: 1, respectFlipped: true, hints: nil)
+                    ImageDraw.upright(src, in: imageFrame)
                     ctx.restoreGraphicsState()
                 }
             }

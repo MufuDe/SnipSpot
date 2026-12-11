@@ -55,6 +55,7 @@ final class CaptureController {
                                   styleMask: .borderless,
                                   backing: .buffered,
                                   defer: false)
+            w.isReleasedWhenClosed = false
             w.isOpaque = false
             w.backgroundColor = .clear
             w.hasShadow = false
@@ -188,6 +189,22 @@ final class CaptureController {
             History.add(image)
             NSSound(named: "Tink")?.play()
             print("快速截屏已保存：\(url.path)")
+        }
+    }
+
+    /// 调试：模拟选中一块区域并导出，用来检查导出结果是否翻转/错位
+    func debugExport() {
+        guard let w = windows.first, let v = w.contentView as? OverlayView else { return }
+        v.debugSelect(NSRect(x: 300, y: 200, width: 600, height: 400))
+        print("screen.frame=\(String(describing: v.shot.screen.frame)) bounds=\(v.bounds) cg=\(v.shot.cg.width)x\(v.shot.cg.height) scale=\(v.shot.scale)")
+        v.debugAnnotate()
+        if let img = v.renderResult(),
+           let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            let rep = NSBitmapImageRep(cgImage: cg)
+            if let data = rep.representation(using: .png, properties: [:]) {
+                try? data.write(to: URL(fileURLWithPath: "/tmp/export-test.png"))
+                print("导出 /tmp/export-test.png  \(cg.width)x\(cg.height)")
+            }
         }
     }
 

@@ -377,6 +377,30 @@ final class OverlayView: NSView {
 
     // MARK: - 导出
 
+    func debugSelect(_ r: NSRect) {
+        selRect = r
+        mode = .editing
+        needsDisplay = true
+    }
+
+    func debugAnnotate() {
+        var a = Annotation(kind: .arrow, start: NSPoint(x: selRect.minX + 40, y: selRect.minY + 40),
+                           end: NSPoint(x: selRect.minX + 240, y: selRect.minY + 160))
+        a.color = .systemRed
+        a.width = 4
+        annotations.append(a)
+        var t = Annotation(kind: .text, start: NSPoint(x: selRect.minX + 40, y: selRect.minY + 200), end: .zero)
+        t.text = "方向测试 ABC"
+        t.color = .systemBlue
+        t.width = 3
+        annotations.append(t)
+        var m = Annotation(kind: .mosaic, start: NSPoint(x: selRect.minX + 300, y: selRect.minY + 240),
+                           end: NSPoint(x: selRect.minX + 460, y: selRect.minY + 340))
+        m.color = .black
+        m.width = 3
+        annotations.append(m)
+    }
+
     func renderResult() -> NSImage? {
         finishTextInput(commit: true)
         let r = selRect.intersection(bounds)
@@ -392,10 +416,14 @@ final class OverlayView: NSView {
         let ns = NSGraphicsContext(cgContext: ctx, flipped: true)
         NSGraphicsContext.saveGraphicsState()
         NSGraphicsContext.current = ns
+        // CGContext 是左下原点；这里把 CTM 真正翻成"选区左上角为原点、y 向下"，
+        // 才能和 selRect / 标注用的 flipped 坐标一致
+        // （NSGraphicsContext(flipped:) 只改标志位，并不会改 CTM）
         ctx.scaleBy(x: s, y: s)
+        ctx.translateBy(x: 0, y: r.height)
+        ctx.scaleBy(x: 1, y: -1)
         ctx.translateBy(x: -r.minX, y: -r.minY)
-        shot.image.draw(in: bounds, from: .zero, operation: .copy, fraction: 1,
-                        respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        ImageDraw.upright(shot.cg, in: bounds)
         AnnotationRenderer.draw(annotations, mosaicSource: shot.pixelated, imageFrame: bounds)
         NSGraphicsContext.restoreGraphicsState()
         guard let cg = ctx.makeImage() else { return nil }
@@ -455,8 +483,7 @@ final class OverlayView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current else { return }
         ctx.imageInterpolation = .high
-        shot.image.draw(in: bounds, from: .zero, operation: .copy, fraction: 1,
-                        respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        ImageDraw.upright(shot.cg, in: bounds)
 
         // 遮罩：选区外压暗
         let mask = NSBezierPath(rect: bounds)
@@ -560,12 +587,8 @@ final class OverlayView: NSView {
         let cropRect = CGRect(x: centerPX - cropSide / 2, y: centerPY - cropSide / 2,
                               width: cropSide, height: cropSide).integral
         if let crop = shot.cg.cropping(to: cropRect) {
-            let img = NSImage(cgImage: crop, size: frame.size)
-            NSGraphicsContext.current?.imageInterpolation = .none
             NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).addClip()
-            img.draw(in: frame, from: .zero, operation: .copy, fraction: 1,
-                     respectFlipped: true, hints: [.interpolation: NSImageInterpolation.none])
-            NSGraphicsContext.current?.imageInterpolation = .high
+            ImageDraw.upright(crop, in: frame, interpolation: .none)
         }
 
         // 边框
@@ -665,6 +688,6 @@ final class OverlayView: NSView {
         let size = img.size
         let r = NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
                        width: size.width, height: size.height)
-        img.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+        ImageDraw.upright(img, in: r)
     }
 }

@@ -21,6 +21,9 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         }
         super.init(contentRect: NSRect(origin: origin, size: size),
                    styleMask: .borderless, backing: .buffered, defer: false)
+        // 我们自己用 PinWindow.all 持有引用；关窗时不能让 AppKit 再 release 一次，
+        // 否则会发生 over-release，关贴图窗口直接崩进程。
+        isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
         hasShadow = true
@@ -60,8 +63,7 @@ final class PinView: NSView {
         let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
                                 xRadius: cornerRadius, yRadius: cornerRadius)
         path.addClip()
-        image.draw(in: bounds, from: .zero, operation: .copy, fraction: 1,
-                   respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+        ImageDraw.upright(image, in: bounds)
         NSColor.white.withAlphaComponent(0.25).setStroke()
         path.lineWidth = 1
         path.stroke()

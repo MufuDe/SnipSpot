@@ -99,6 +99,17 @@ assets/icon-1024.png       图标源图
 
 调试用启动参数：`--demo` `--demo-edit` `--selftest` `--test-flow` `--dump-menu` `--quit-after N`；环境变量 `SNIPSPOT_TRACE=1` 会把收到的每个按键写进日志。
 
+## 更新记录
+
+**1.1.1**
+
+- 修截图预览上下颠倒、和真实屏幕错位（`respectFlipped` 在 flipped 上下文里反过来，改用显式 CTM 绘制）。
+- 修导出 / 贴图内容倒置：导出上下文补上真正的 CTM 翻转。
+- 修截图发虚：ScreenCaptureKit 不指定尺寸时默认按 1920×1080 输出，改成按物理像素（点尺寸 × backingScaleFactor）抓。
+- 修关闭贴图窗口时进程崩溃（`isReleasedWhenClosed` 导致的 over-release），顺带关掉系统自动终止。
+
+**1.1.0**：首个公开版本。
+
 ## 已知限制
 
 - 只做了 arm64、macOS 14+，没有 Intel 和 Universal 构建。

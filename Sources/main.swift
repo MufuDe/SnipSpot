@@ -16,6 +16,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var menuRefs: [String: NSMenuItem] = [:]
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // 托盘常驻：关掉最后一个窗口（比如贴图窗口）时不要被系统"自动终止"掉进程
+        ProcessInfo.processInfo.disableAutomaticTermination("SnipSpot 需要常驻菜单栏")
+        ProcessInfo.processInfo.disableSuddenTermination()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
             button.image = NSImage(systemSymbolName: "crop", accessibilityDescription: "SnipSpot")
@@ -33,6 +36,35 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            i + 1 < CommandLine.arguments.count,
            let secs = Double(CommandLine.arguments[i + 1]) {
             DispatchQueue.main.asyncAfter(deadline: .now() + secs) { NSApp.terminate(nil) }
+        }
+        if CommandLine.arguments.contains("--test-pin") {
+            let img = NSImage(size: NSSize(width: 460, height: 140))
+            img.lockFocus()
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 460, height: 140).fill()
+            ("SnipSpot 贴图方向 ABC 123" as NSString).draw(
+                at: NSPoint(x: 18, y: 52),
+                withAttributes: [.font: NSFont.systemFont(ofSize: 26),
+                                 .foregroundColor: NSColor.black])
+            img.unlockFocus()
+            PinManager.pin(image: img, at: NSPoint(x: 420, y: 520), screen: NSScreen.main!)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
+                print("5 秒：进程存活，贴图窗口 \(PinWindow.all.count) 个")
+                for w in PinWindow.all { w.close() }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
+                print("关掉全部贴图 3 秒后：仍在运行（未被系统自动终止）")
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-export") {
+            CaptureController.shared.start(mode: .normal)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                CaptureController.shared.debugExport()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6) { NSApp.terminate(nil) }
+            return
         }
         if CommandLine.arguments.contains("--request-permissions") {
             ScreenCapturer.requestPermission()

@@ -37,6 +37,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            let secs = Double(CommandLine.arguments[i + 1]) {
             DispatchQueue.main.asyncAfter(deadline: .now() + secs) { NSApp.terminate(nil) }
         }
+        if CommandLine.arguments.contains("--stress") {
+            var cycle = 0
+            func step() {
+                cycle += 1
+                if cycle > 6 {
+                    print("6 轮开关窗口演练完成，进程正常")
+                    NSApp.terminate(nil)
+                    return
+                }
+                CaptureController.shared.start(mode: .normal)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                    CaptureController.shared.cancel()
+                    let img = NSImage(size: NSSize(width: 120, height: 80))
+                    PinManager.pin(image: img, at: NSPoint(x: 300, y: 400), screen: NSScreen.main!)
+                    PinManager.pin(image: img, at: NSPoint(x: 500, y: 400), screen: NSScreen.main!)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        for w in PinWindow.all { w.close() }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { step() }
+                    }
+                }
+            }
+            step()
+            return
+        }
         if CommandLine.arguments.contains("--test-pin") {
             let img = NSImage(size: NSSize(width: 460, height: 140))
             img.lockFocus()

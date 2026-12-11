@@ -469,7 +469,10 @@ if let bid = Bundle.main.bundleIdentifier {
     let others = NSRunningApplication.runningApplications(withBundleIdentifier: bid)
         .filter { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }
     if !others.isEmpty {
+        FileHandle.standardError.write("已有实例在运行：\(others.map { $0.processIdentifier })，退出\n".data(using: .utf8)!)
         exit(0)
+    } else {
+        FileHandle.standardError.write("单实例检查：没有其它实例\n".data(using: .utf8)!)
     }
 }
 

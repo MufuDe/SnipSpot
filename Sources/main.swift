@@ -2,7 +2,13 @@ import AppKit
 import Carbon.HIToolbox
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+    /// 排查"点了没反应"：菜单每次弹出都记一条
+    func menuWillOpen(_ menu: NSMenu) {
+        Log.write("托盘菜单已打开")
+        refreshMenu()
+    }
+
     static var strong: AppDelegate?
 
     private var statusItem: NSStatusItem!
@@ -165,6 +171,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let quit = NSMenuItem(title: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         menu.addItem(quit)
 
+        menu.delegate = self
         statusItem.menu = menu
     }
 

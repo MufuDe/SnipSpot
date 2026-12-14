@@ -244,10 +244,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 for w in NSApp.windows {
                     guard let v = w.contentView as? OverlayView else { continue }
                     v.debugScrollSelect(NSRect(x: 400, y: 260, width: 600, height: 400))
-                    print("滚动框选完成：选区=\(v.selRect) 模式=\(v.mode) 遮罩提示应可见")
+                    v.debugStartCountdown()
+                    print("滚动框选完成：选区=\(v.selRect)，已开始 3 秒倒计时")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                        print("倒计时 2 秒时，滚动会话已存在=\(ScrollSession.current != nil)")
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+                        print("倒计时 4 秒后，滚动会话已存在=\(ScrollSession.current != nil)")
+                    }
                 }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 12) { NSApp.terminate(nil) }
+            return
+        }
+        if CommandLine.arguments.contains("--test-scrollrunning") {
+            CaptureController.shared.start(mode: .scroll)
+            let rect = NSRect(x: 400, y: 260, width: 600, height: 400)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                for w in NSApp.windows {
+                    guard let v = w.contentView as? OverlayView else { continue }
+                    v.debugScrollRunning(rect)
+                    w.ignoresMouseEvents = true
+                }
+                let hud = ScrollHUDWindow(text: "滚动捕获中：正在自动滚动，按 Esc 或点“完成”结束")
+                hud.onFinish = { NSApp.terminate(nil) }
+                hud.show(on: NSScreen.main!, avoiding: rect)
+                print("滚动进行中态已展示")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 14) { NSApp.terminate(nil) }
             return
         }
         if CommandLine.arguments.contains("--test-imageeditor") {

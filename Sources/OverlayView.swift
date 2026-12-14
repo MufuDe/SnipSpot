@@ -46,6 +46,11 @@ final class OverlayView: NSView {
     private var trackingArea: NSTrackingArea?
     private var textField: NSTextField?
     private var textAnchor: NSPoint = .zero
+    // 滚动捕获：框完不动，3 秒后自动开跑
+    private var countdownTimer: Timer?
+    private var countdownLeft = 0
+    /// 滚动捕获进行中：这一层只当遮罩用，不响应任何操作
+    private var scrollRunning = false
 
     // 编辑已有贴图（在贴图上按空格进入）
     weak var editTarget: PinWindow?
@@ -117,9 +122,11 @@ final class OverlayView: NSView {
 
     private var hintText: String {
         if scrollOnRelease {
-            return selRect.width > 3
-                ? "回车开始滚动捕获  ·  双击全屏  ·  Esc 退出"
-                : "拖动框选要滚动截取的区域  ·  Esc 退出"
+            guard selRect.width > 3 else { return "拖动框选要滚动截取的区域  ·  Esc 退出" }
+            if countdownLeft > 0 {
+                return "\(countdownLeft) 秒后自动开始滚动捕获  ·  回车立即开始  ·  拖动可改选区"
+            }
+            return "回车开始滚动捕获  ·  双击全屏  ·  Esc 退出"
         }
         return autoCopyOnRelease
             ? "松开鼠标即复制到剪贴板  ·  双击全屏  ·  Esc 退出"
@@ -192,6 +199,7 @@ final class OverlayView: NSView {
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        cancelCountdown()
         dragPoint = p
 
         if mode == .editing {
@@ -240,8 +248,7 @@ final class OverlayView: NSView {
 
         if event.clickCount == 2 {
             if scrollOnRelease, selRect.width > 3, selRect.contains(p) {
-                controller.startScroll(viewRect: selRect, screen: shot.screen)
-                controller.cancel()
+                startScrollNow()
                 return
             }
             selRect = bounds
@@ -325,7 +332,9 @@ final class OverlayView: NSView {
         }
 
         if selRect.width > 3, selRect.height > 3, scrollOnRelease {
-            // 停在“已选好区域”的状态：周围保持压暗遮罩，等用户按回车/双击开始
+            // 停在“已选好区域”的状态：周围保持压暗遮罩，
+            // 用户不动就 3 秒后自动开始，也可以回车/双击立刻开始
+            scheduleCountdown()
             needsDisplay = true
             return
         }
@@ -341,6 +350,57 @@ final class OverlayView: NSView {
             startPoint = nil
             needsDisplay = true
         }
+    }
+
+    // MARK: - 滚动捕获的自动开始
+
+    private func scheduleCountdown() {
+        cancelCountdown()
+        countdownLeft = 3
+        let t = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
+            guard let self else { timer.invalidate(); return }
+            self.countdownLeft -= 1
+            if self.countdownLeft <= 0 {
+                timer.invalidate()
+                self.countdownTimer = nil
+                self.startScrollNow()
+            } else {
+                self.needsDisplay = true
+            }
+        }
+        RunLoop.main.add(t, forMode: .common)
+        countdownTimer = t
+        needsDisplay = true
+    }
+
+    private func cancelCountdown() {
+        countdownTimer?.invalidate()
+        countdownTimer = nil
+        countdownLeft = 0
+    }
+
+    private func startScrollNow() {
+        cancelCountdown()
+        guard selRect.width > 3, selRect.height > 3 else { return }
+        enterScrollRunning()
+        controller.startScroll(viewRect: selRect, screen: shot.screen)
+    }
+
+    func debugStartCountdown() { scheduleCountdown() }
+
+    func debugScrollRunning(_ rect: NSRect) {
+        selRect = rect
+        dragPoint = NSPoint(x: -1000, y: -1000)
+        enterScrollRunning()
+    }
+
+    /// 进入“滚动捕获进行中”的遮罩状态
+    func enterScrollRunning() {
+        scrollRunning = true
+        dragPoint = NSPoint(x: -1000, y: -1000)
+        window?.ignoresMouseEvents = true
+        window?.makeFirstResponder(nil)
+        needsDisplay = true
     }
 
     /// 用上一次的选区直接进入编辑
@@ -395,8 +455,7 @@ final class OverlayView: NSView {
         if mode == .selecting {
             if event.keyCode == 36 || event.keyCode == 76 { // Enter
                 if scrollOnRelease, selRect.width > 3 {
-                    controller.startScroll(viewRect: selRect, screen: shot.screen)
-                    controller.cancel()
+                    startScrollNow()
                     return true
                 }
                 selRect = bounds
@@ -675,6 +734,10 @@ final class OverlayView: NSView {
             drawImageEditor(src)
             return
         }
+        if scrollRunning {
+            drawScrollRunningMask()
+            return
+        }
         ctx.imageInterpolation = .high
         ImageDraw.upright(shot.cg, in: bounds)
         // 编辑贴图时用贴图自己的画面盖住那一块，保证预览与真实贴图完全一致
@@ -690,6 +753,7 @@ final class OverlayView: NSView {
         NSColor.black.withAlphaComponent(0.45).setFill()
         mask.windingRule = .evenOdd
         mask.fill()
+
 
         if mode == .editing {
             ctx.saveGraphicsState()
@@ -713,6 +777,22 @@ final class OverlayView: NSView {
             drawHint()
         }
         drawMagnifier()
+    }
+
+    /// 滚动截图进行中：窗口透明，选区内直接透出真实屏幕（内容自己在滚），
+    /// 选区外压暗，白框标出“只在这个框里滚、只截这个框”
+    private func drawScrollRunningMask() {
+        let path = NSBezierPath(rect: bounds)
+        path.append(NSBezierPath(rect: selRect).reversed)
+        path.windingRule = .evenOdd
+        NSColor.black.withAlphaComponent(0.45).setFill()
+        path.fill()
+
+        // 边框整个画在选区外面，别让 1px 白线被一起截进长图
+        let border = NSBezierPath(rect: selRect.insetBy(dx: -1.6, dy: -1.6))
+        border.lineWidth = 1.2
+        NSColor.white.withAlphaComponent(0.9).setStroke()
+        border.stroke()
     }
 
     private func drawImageEditor(_ img: NSImage) {

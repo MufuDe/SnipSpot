@@ -46,6 +46,35 @@ final class OverlayView: NSView {
     private var textField: NSTextField?
     private var textAnchor: NSPoint = .zero
 
+    // 编辑已有贴图（在贴图上按空格进入）
+    weak var editTarget: PinWindow?
+    private var pinRect: NSRect = .zero
+    private var pinPixelScale: CGFloat = 1
+    private var pinSource: CGImage?
+    private var pinPixelated: NSImage?
+    private var ratioName = "自由格式"
+    private var sizeEditor: NSTextField?
+
+    /// 当前编辑对象的“像素 / point”比例
+    private var pxScale: CGFloat { editTarget != nil ? pinPixelScale : shot.scale }
+    private var mosaicSource: NSImage { pinPixelated ?? shot.pixelated }
+    private var sourceFrame: NSRect { editTarget != nil ? pinRect : bounds }
+
+    func configureForPin(_ pin: PinWindow, rect: NSRect) {
+        editTarget = pin
+        pinRect = rect
+        selRect = rect
+        if let cg = pin.image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+            pinSource = cg
+            pinPixelScale = CGFloat(cg.width) / max(1, rect.width)
+            pinPixelated = ScreenCapturer.pixelated(cg: cg, scale: pinPixelScale)
+        }
+        mode = .editing
+        layoutToolbar()
+        window?.makeFirstResponder(self)
+        needsDisplay = true
+    }
+
     private var hintText: String {
         autoCopyOnRelease
             ? "松开鼠标即复制到剪贴板  ·  双击全屏  ·  Esc 退出"
@@ -121,6 +150,16 @@ final class OverlayView: NSView {
         dragPoint = p
 
         if mode == .editing {
+            if sizeEditor != nil { commitSizeEdit() }
+            let (chip, ratioButton) = sizeChipFrames(for: selRect)
+            if ratioButton.contains(p) {
+                showRatioMenu(from: ratioButton)
+                return
+            }
+            if chip.contains(p) {
+                if event.clickCount == 2 { beginSizeEdit() }
+                return
+            }
             if event.clickCount == 2, selRect.insetBy(dx: -2, dy: -2).contains(p), hitToolbar(p) == nil {
                 commitCopy()
                 return
@@ -139,6 +178,8 @@ final class OverlayView: NSView {
                 needsDisplay = true
                 return
             }
+            // 编辑贴图时，点贴图以外的地方不响应
+            if editTarget != nil, !pinRect.contains(p) { return }
             // 点在选区外：重新框选
             mode = .selecting
             annotations.removeAll()
@@ -200,6 +241,18 @@ final class OverlayView: NSView {
             return
         }
 
+        if editTarget != nil {
+            var r = selRect.intersection(pinRect)
+            if r.width < 20 || r.height < 20 { r = pinRect }
+            selRect = r
+            dragPoint = NSPoint(x: r.midX, y: r.midY)
+            if annotations.isEmpty { /* 保留已有标注 */ }
+            layoutToolbar()
+            mode = .editing
+            needsDisplay = true
+            return
+        }
+
         if selRect.width > 3, selRect.height > 3 {
             if autoCopyOnRelease {
                 copyNow()
@@ -232,6 +285,13 @@ final class OverlayView: NSView {
     private func handleKey(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.keyCode == 53 { // Esc
+            if let f = sizeEditor {
+                f.removeFromSuperview()
+                sizeEditor = nil
+                window?.makeFirstResponder(self)
+                needsDisplay = true
+                return true
+            }
             if textField != nil { finishTextInput(commit: false) }
             else { controller.cancel() }
             return true
@@ -407,6 +467,7 @@ final class OverlayView: NSView {
     }
 
     func renderResult() -> NSImage? {
+        if editTarget != nil { return renderPinResult() }
         finishTextInput(commit: true)
         let r = selRect.intersection(bounds)
         guard r.width > 1, r.height > 1 else { return nil }
@@ -477,6 +538,11 @@ final class OverlayView: NSView {
     private func commitPin() {
         guard let img = renderResult() else { controller.cancel(); return }
         History.add(img)
+        if let target = editTarget {
+            controller.finish(message: nil)
+            target.setImage(img)
+            return
+        }
         // selRect 是"窗口内 flipped 坐标"（左上为原点、y 向下），
         // 贴图窗口用的是屏幕全局坐标（左下原点），必须换算，否则贴图会跑到别处。
         let r = selRect.intersection(bounds)
@@ -492,6 +558,10 @@ final class OverlayView: NSView {
         guard let ctx = NSGraphicsContext.current else { return }
         ctx.imageInterpolation = .high
         ImageDraw.upright(shot.cg, in: bounds)
+        // 编辑贴图时用贴图自己的画面盖住那一块，保证预览与真实贴图完全一致
+        if editTarget != nil, let pinSource {
+            ImageDraw.upright(pinSource, in: pinRect)
+        }
 
         // 遮罩：选区外压暗
         let mask = NSBezierPath(rect: bounds)
@@ -505,9 +575,9 @@ final class OverlayView: NSView {
         if mode == .editing {
             ctx.saveGraphicsState()
             NSBezierPath(rect: selRect).addClip()
-            AnnotationRenderer.draw(annotations, mosaicSource: shot.pixelated, imageFrame: bounds)
+            AnnotationRenderer.draw(annotations, mosaicSource: mosaicSource, imageFrame: sourceFrame)
             if let d = drafting {
-                AnnotationRenderer.draw([d], mosaicSource: shot.pixelated, imageFrame: bounds)
+                AnnotationRenderer.draw([d], mosaicSource: mosaicSource, imageFrame: sourceFrame)
             }
             ctx.restoreGraphicsState()
             drawSelectionFrame()
@@ -545,21 +615,184 @@ final class OverlayView: NSView {
         if mode == .editing { drawSizeLabel(selRect) }
     }
 
+    private func pixelSizeText(_ r: NSRect) -> String {
+        let w = Int((r.width * pxScale).rounded())
+        let h = Int((r.height * pxScale).rounded())
+        return "\(w) × \(h)"
+    }
+
+    /// 尺寸标签和它右边的比例按钮的位置
+    private func sizeChipFrames(for r: NSRect) -> (chip: NSRect, button: NSRect) {
+        let text = pixelSizeText(r)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        ]
+        let ts = (text as NSString).size(withAttributes: attrs)
+        let h = ts.height + 6
+        var y = r.minY - h - 6
+        if y < 2 { y = r.minY + 6 }
+        let chip = NSRect(x: r.minX, y: y, width: ts.width + 14, height: h)
+        let button = NSRect(x: chip.maxX + 4, y: chip.minY, width: h, height: h)
+        return (chip, button)
+    }
+
     private func drawSizeLabel(_ r: NSRect) {
-        let w = Int(r.width * shot.scale)
-        let h = Int(r.height * shot.scale)
-        let text = "\(w) × \(h)"
+        let text = pixelSizeText(r)
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
             .foregroundColor: NSColor.white
         ]
-        let size = (text as NSString).size(withAttributes: attrs)
-        var origin = NSPoint(x: r.minX, y: r.minY - size.height - 8)
-        if origin.y < 2 { origin.y = r.minY + 6 }
-        let bg = NSRect(x: origin.x, y: origin.y, width: size.width + 12, height: size.height + 5)
+        let (chip, button) = sizeChipFrames(for: r)
         NSColor(srgbRed: 0.1, green: 0.11, blue: 0.13, alpha: 0.85).setFill()
-        NSBezierPath(roundedRect: bg, xRadius: 4, yRadius: 4).fill()
-        (text as NSString).draw(at: NSPoint(x: origin.x + 6, y: origin.y + 2.5), withAttributes: attrs)
+        NSBezierPath(roundedRect: chip, xRadius: 4, yRadius: 4).fill()
+        (text as NSString).draw(at: NSPoint(x: chip.minX + 7, y: chip.minY + 3), withAttributes: attrs)
+
+        guard mode == .editing else { return }
+        NSColor(srgbRed: 0.1, green: 0.11, blue: 0.13, alpha: 0.85).setFill()
+        NSBezierPath(roundedRect: button, xRadius: 4, yRadius: 4).fill()
+        NSColor.white.withAlphaComponent(0.9).setStroke()
+        let glyph = NSBezierPath()
+        glyph.move(to: NSPoint(x: button.midX - 4, y: button.midY - 1.5))
+        glyph.line(to: NSPoint(x: button.midX, y: button.midY + 2.5))
+        glyph.line(to: NSPoint(x: button.midX + 4, y: button.midY - 1.5))
+        glyph.lineWidth = 1.6
+        glyph.stroke()
+    }
+
+    // MARK: - 比例与尺寸
+
+    private let ratioChoices: [(String, CGFloat?)] = [
+        ("原始比例", -1), ("自由格式", nil), ("正方形", 1), ("墙纸", -2),
+        ("9:16", 9.0 / 16), ("4:5", 4.0 / 5), ("5:7", 5.0 / 7),
+        ("3:4", 3.0 / 4), ("3:5", 3.0 / 5), ("2:3", 2.0 / 3)
+    ]
+
+    private func showRatioMenu(from rect: NSRect) {
+        let menu = NSMenu()
+        for (name, _) in ratioChoices {
+            let item = NSMenuItem(title: name, action: #selector(ratioChosen(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = name
+            item.state = (name == ratioName) ? .on : .off
+            menu.addItem(item)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: rect.minX, y: rect.maxY + 4), in: self)
+    }
+
+    @objc private func ratioChosen(_ sender: NSMenuItem) {
+        guard let name = sender.representedObject as? String else { return }
+        applyNamedRatio(name)
+        needsDisplay = true
+    }
+
+    func debugRatio(_ name: String) { applyNamedRatio(name); needsDisplay = true }
+
+    func debugSize(_ text: String) {
+        beginSizeEdit()
+        sizeEditor?.stringValue = text
+        commitSizeEdit()
+    }
+
+    func debugChipFrames() -> (NSRect, NSRect) { sizeChipFrames(for: selRect) }
+    var debugPixelText: String { pixelSizeText(selRect) }
+
+    private func applyNamedRatio(_ name: String) {
+        ratioName = name
+        switch name {
+        case "自由格式":
+            break
+        case "原始比例":
+            let base = sourceFrame
+            applyRatio(base.width / max(1, base.height))
+        case "墙纸":
+            let f = shot.screen.frame
+            applyRatio(f.width / max(1, f.height))
+        default:
+            if let c = ratioChoices.first(where: { $0.0 == name })?.1, c > 0 { applyRatio(c) }
+        }
+    }
+
+    /// 以选区左上角为锚点套用宽高比
+    private func applyRatio(_ ratio: CGFloat) {
+        guard ratio > 0 else { return }
+        let anchor = selRect.origin
+        var w = selRect.width
+        var h = w / ratio
+        // 编辑贴图时，比例不能超出贴图本身的范围
+        let limit = editTarget != nil ? pinRect : bounds
+        let maxW = limit.maxX - anchor.x
+        let maxH = limit.maxY - anchor.y
+        if h > maxH { h = maxH; w = h * ratio }
+        if w > maxW { w = maxW; h = w / ratio }
+        guard w > 8, h > 8 else { return }
+        selRect = NSRect(x: anchor.x, y: anchor.y, width: w, height: h)
+        layoutToolbar()
+    }
+
+    private func beginSizeEdit() {
+        guard sizeEditor == nil else { return }
+        let (chip, _) = sizeChipFrames(for: selRect)
+        let f = NSTextField(frame: NSRect(x: chip.minX,
+                                          y: chip.minY,
+                                          width: max(120, chip.width + 30),
+                                          height: chip.height + 4))
+        f.stringValue = pixelSizeText(selRect)
+        f.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        f.alignment = .center
+        f.focusRingType = .none
+        f.target = self
+        f.action = #selector(commitSizeEdit)
+        addSubview(f)
+        sizeEditor = f
+        window?.makeFirstResponder(f)
+    }
+
+    @objc private func commitSizeEdit() {
+        guard let f = sizeEditor else { return }
+        let text = f.stringValue
+        f.removeFromSuperview()
+        sizeEditor = nil
+        window?.makeFirstResponder(self)
+        let nums = text.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        guard nums.count >= 2, nums[0] > 4, nums[1] > 4 else { needsDisplay = true; return }
+        let origin = selRect.origin
+        let w = min(CGFloat(nums[0]) / pxScale, bounds.maxX - origin.x)
+        let h = min(CGFloat(nums[1]) / pxScale, bounds.maxY - origin.y)
+        selRect = NSRect(x: origin.x, y: origin.y, width: max(10, w), height: max(10, h))
+        layoutToolbar()
+        needsDisplay = true
+    }
+
+    /// 编辑贴图时的导出：从贴图原图里裁出选区，再叠标注
+    private func renderPinResult() -> NSImage? {
+        finishTextInput(commit: true)
+        guard let cg = pinSource else { return nil }
+        let r = selRect.intersection(bounds).intersection(pinRect)
+        guard r.width > 1, r.height > 1 else { return nil }
+        let k = pinPixelScale
+        let pw = max(1, Int((r.width * k).rounded()))
+        let ph = max(1, Int((r.height * k).rounded()))
+        let crop = CGRect(x: ((r.minX - pinRect.minX) * k).rounded(),
+                          y: ((r.minY - pinRect.minY) * k).rounded(),
+                          width: CGFloat(pw), height: CGFloat(ph))
+        guard let sub = cg.cropping(to: crop) else { return nil }
+        guard let ctx = CGContext(data: nil, width: pw, height: ph,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        let ns = NSGraphicsContext(cgContext: ctx, flipped: true)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ns
+        ctx.scaleBy(x: CGFloat(pw) / r.width, y: CGFloat(ph) / r.height)
+        ctx.translateBy(x: 0, y: r.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.translateBy(x: -r.minX, y: -r.minY)
+        ImageDraw.upright(sub, in: r)
+        AnnotationRenderer.draw(annotations, mosaicSource: mosaicSource, imageFrame: pinRect)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let out = ctx.makeImage() else { return nil }
+        return NSImage(cgImage: out, size: NSSize(width: r.width, height: r.height))
     }
 
     private func drawHint() {

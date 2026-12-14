@@ -48,7 +48,7 @@ final class CaptureController {
         }
     }
 
-    private func present(_ shots: [ScreenShot]) {
+    private func present(_ shots: [ScreenShot], configure: ((OverlayView) -> Void)? = nil) {
         guard active else { return }
         for shot in shots {
             let w = OverlayWindow(contentRect: shot.screen.frame,
@@ -68,9 +68,39 @@ final class CaptureController {
             view.frame = NSRect(origin: .zero, size: shot.screen.frame.size)
             w.contentView = view
             w.setFrame(shot.screen.frame, display: true)
+            configure?(view)
             w.makeKeyAndOrderFront(nil)
             w.makeFirstResponder(view)
             windows.append(w)
+        }
+    }
+
+    /// 按空格重新编辑一张贴图：抓一张当前屏幕做背景，把贴图原位还原成可编辑状态
+    func editPin(_ pin: PinWindow) {
+        guard !active else { return }
+        guard ScreenCapturer.hasPermission() else {
+            ScreenCapturer.requestPermission()
+            return
+        }
+        let target = pin.screen ?? NSScreen.main
+        active = true
+        NSApp.activate(ignoringOtherApps: true)
+        Task {
+            var shots = (try? await ScreenCapturer.captureAll()) ?? []
+            if shots.isEmpty { shots = ScreenCapturer.captureFallback() }
+            guard let shot = shots.first(where: { $0.screen === target }) ?? shots.first else {
+                self.fail("屏幕捕获失败：请检查“屏幕录制”权限。")
+                return
+            }
+            self.present([shot]) { view in
+                let sf = shot.screen.frame
+                let pf = pin.frame
+                let rect = NSRect(x: pf.minX - sf.minX,
+                                  y: sf.maxY - pf.maxY,
+                                  width: pf.width,
+                                  height: pf.height)
+                view.configureForPin(pin, rect: rect)
+            }
         }
     }
 

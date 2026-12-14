@@ -399,6 +399,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { NSApp.terminate(nil) }
             return
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-editor") {
+            let path = CommandLine.arguments[safe: i + 1] ?? "/tmp/ed_test.mp4"
+            let url = URL(fileURLWithPath: path)
+            VideoEditor.open(url)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                p.arguments = ["-x", "/tmp/ed1.png"]
+                try? p.run(); p.waitUntilExit()
+                guard let ed = VideoEditor.debugFirst else { print("没有编辑器实例"); NSApp.terminate(nil); return }
+                ed.debugSetTrim(0.5, 2.2)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    let p2 = Process()
+                    p2.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                    p2.arguments = ["-x", "/tmp/ed2.png"]
+                    try? p2.run(); p2.waitUntilExit()
+                    ed.debugExportMP4(URL(fileURLWithPath: "/tmp/ed_out.mp4")) { err in
+                        print("MP4 导出：\(err ?? "成功")")
+                        ed.debugExportGIF(URL(fileURLWithPath: "/tmp/ed_out.gif")) { err2 in
+                            print("GIF 导出：\(err2 ?? "成功")")
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-recscreen") {
             RecordingOverlay.beginScreen()
             DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) {
@@ -485,9 +512,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             print("录制中=\(RecordingSession.current != nil)")
                             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                                 RecordingSession.current?.stop()
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
-                                    NSApp.terminate(nil)
-                                }
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                                let p = Process()
+                                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                                p.arguments = ["-x", "/tmp/edflow.png"]
+                                try? p.run(); p.waitUntilExit()
+                                print("录完自动开编辑器=\(VideoEditor.debugFirst != nil)")
+                                NSApp.terminate(nil)
+                            }
                             }
                         }
                     }
@@ -1067,6 +1099,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addItem(menu, "录制区域", "recordregion", #selector(recordRegion),
                 fn: keyEquivalent(UInt32(Character("r").asciiValue!), [.command, .shift]))
         addItem(menu, "录制屏幕", "recordscreen", #selector(recordScreen))
+        addItem(menu, "打开视频…", "openvideo", #selector(openVideo))
         menu.addItem(.separator())
 
         addItem(menu, "贴图", "pin", #selector(pinClipboard),
@@ -1221,6 +1254,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func recordRegion() {
         Log.write("动作：录制区域")
         RecordingOverlay.beginRegion()
+    }
+
+    @objc private func openVideo() {
+        let panel = NSOpenPanel()
+        panel.allowedContentTypes = [.movie, .mpeg4Movie, .quickTimeMovie]
+        panel.canChooseDirectories = false
+        panel.directoryURL = RecordingSession.saveDirectory()
+        panel.message = "选一段录好的视频，进编辑器里看看、掐头去尾再导出"
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        VideoEditor.open(url)
     }
 
     @objc private func recordScreen() {

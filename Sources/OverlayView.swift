@@ -68,6 +68,10 @@ final class OverlayView: NSView {
     private var imageScale: CGFloat = 1
     private var imagePixelated: NSImage?
     private var panFrom: (mouse: NSPoint, rect: NSRect)?
+    // 缩略图：图放大到超出屏幕时，右侧显示整图 + 当前可视范围
+    private var minimapPanel: NSRect = .zero
+    private var minimapContent: NSRect = .zero
+    private var minimapDragging = false
 
     /// 当前编辑对象的“像素 / point”比例
     private var pxScale: CGFloat {
@@ -204,6 +208,16 @@ final class OverlayView: NSView {
 
         if mode == .editing {
             if sizeEditor != nil { commitSizeEdit() }
+            if minimapVisible {
+                layoutMinimap()
+                if minimapPanel.contains(p) {
+                    if minimapContent.contains(p) {
+                        minimapDragging = true
+                        minimapJump(to: p)
+                    }
+                    return
+                }
+            }
             if imageSource != nil, event.modifierFlags.contains(.shift) {
                 panFrom = (p, imageRect)
                 return
@@ -271,6 +285,10 @@ final class OverlayView: NSView {
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         dragPoint = p
+        if minimapDragging {
+            minimapJump(to: p)
+            return
+        }
         if let start = panFrom {
             let target = NSRect(x: start.rect.minX + (p.x - start.mouse.x),
                                 y: start.rect.minY + (p.y - start.mouse.y),
@@ -295,6 +313,7 @@ final class OverlayView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if minimapDragging { minimapDragging = false; needsDisplay = true; return }
         if panFrom != nil { panFrom = nil; needsDisplay = true; return }
 
         if mode == .editing {
@@ -356,7 +375,8 @@ final class OverlayView: NSView {
 
     private func scheduleCountdown() {
         cancelCountdown()
-        countdownLeft = 3
+        // 延时捕获里的秒数就是滚动捕获的起始延时，没设就默认 3 秒
+        countdownLeft = Settings.captureDelay > 0 ? Settings.captureDelay : 3
         let t = Timer.scheduledTimer(withTimeInterval: 1, repeats: true) { [weak self] timer in
             guard let self else { timer.invalidate(); return }
             self.countdownLeft -= 1
@@ -510,13 +530,17 @@ final class OverlayView: NSView {
         }
         width += CGFloat(colorCount) * 20 + 8 + 10
 
+        let oversized = selRect.width > bounds.width - 16 || selRect.height > bounds.height - 16
         let y: CGFloat
-        if selRect.maxY + h + 14 < bounds.height {
+        if oversized {
+            y = bounds.height - h - 18
+        } else if selRect.maxY + h + 14 < bounds.height {
             y = selRect.maxY + 12
         } else {
             y = max(8, selRect.minY - h - 12)
         }
-        var x = min(max(8, selRect.midX - width / 2), bounds.width - width - 8)
+        let x = oversized ? (bounds.width - width) / 2
+                          : min(max(8, selRect.midX - width / 2), bounds.width - width - 8)
 
         let bg = NSRect(x: x, y: y, width: width, height: h)
         var cursor = x + 10
@@ -811,10 +835,89 @@ final class OverlayView: NSView {
             ctx?.restoreGraphicsState()
             drawSelectionFrame()
             drawToolbar()
+            drawMinimap()
         } else {
             drawSelectionFrame()
             drawHint()
         }
+    }
+
+
+    // MARK: - 缩略图（放大超出屏幕时导航用）
+
+    private var minimapVisible: Bool {
+        guard imageSource != nil, imageCG != nil, mode == .editing else { return false }
+        return imageRect.width > bounds.width + 0.5 || imageRect.height > bounds.height + 0.5
+    }
+
+    private func layoutMinimap() {
+        guard minimapVisible, let cg = imageCG else {
+            minimapPanel = .zero
+            minimapContent = .zero
+            return
+        }
+        let pad: CGFloat = 5
+        let aspect = CGFloat(cg.width) / CGFloat(max(1, cg.height))
+        var h = min(bounds.height * 0.45, 300)
+        var w = h * aspect
+        let maxW: CGFloat = 126
+        if w > maxW { w = maxW; h = w / aspect }
+        if h > bounds.height * 0.45 { h = bounds.height * 0.45; w = h * aspect }
+        let panelW = w + pad * 2
+        let panelH = h + pad * 2
+        minimapPanel = NSRect(x: max(10, bounds.width - panelW - 14),
+                              y: max(10, (bounds.height - panelH) / 2 - 11),
+                              width: panelW, height: panelH)
+        minimapContent = NSRect(x: minimapPanel.minX + pad, y: minimapPanel.minY + pad,
+                                width: w, height: h)
+    }
+
+    private func drawMinimap() {
+        guard minimapVisible else { return }
+        layoutMinimap()
+        guard minimapPanel.width > 4, let cg = imageCG else { return }
+        let bg = NSBezierPath(roundedRect: minimapPanel, xRadius: 7, yRadius: 7)
+        NSColor.black.withAlphaComponent(0.6).setFill()
+        bg.fill()
+        NSColor.white.withAlphaComponent(0.22).setStroke()
+        bg.lineWidth = 1
+        bg.stroke()
+        ImageDraw.upright(cg, in: minimapContent)
+
+        let vis = bounds.intersection(imageRect)
+        guard !vis.isEmpty else { return }
+        let k = minimapContent.width / max(1, imageRect.width)
+        let v = NSRect(x: minimapContent.minX + (vis.minX - imageRect.minX) * k,
+                       y: minimapContent.minY + (vis.minY - imageRect.minY) * k,
+                       width: max(4, vis.width * k), height: max(4, vis.height * k))
+        NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
+        let path = NSBezierPath(rect: v)
+        path.lineWidth = 1.5
+        path.stroke()
+
+        let tip = "缩略图"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 9, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.75)
+        ]
+        let ts = (tip as NSString).size(withAttributes: attrs)
+        (tip as NSString).draw(at: NSPoint(x: minimapPanel.midX - ts.width / 2,
+                                           y: minimapPanel.maxY + 3), withAttributes: attrs)
+    }
+
+    /// 点/拖缩略图：把那一块挪到屏幕中间
+    private func minimapJump(to p: NSPoint) {
+        guard minimapContent.width > 1, imageRect.width > 1 else { return }
+        let fx = min(1, max(0, (p.x - minimapContent.minX) / minimapContent.width))
+        let fy = min(1, max(0, (p.y - minimapContent.minY) / minimapContent.height))
+        let target = NSPoint(x: imageRect.minX + fx * imageRect.width,
+                             y: imageRect.minY + fy * imageRect.height)
+        let dx = bounds.midX - target.x
+        let dy = bounds.midY - target.y
+        imageRect.origin.x += dx
+        imageRect.origin.y += dy
+        translateContent(dx: dx, dy: dy)
+        needsDisplay = true
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -822,15 +925,34 @@ final class OverlayView: NSView {
             super.scrollWheel(with: event)
             return
         }
-        let factor = 1 + event.scrollingDeltaY * 0.02
-        zoomImage(by: factor, around: convert(event.locationInWindow, from: nil))
+        let delta = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 3
+        let factor = 1 + delta * 0.012
+        zoomImage(by: factor, around: zoomAnchor(convert(event.locationInWindow, from: nil)))
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard imageSource != nil, mode == .editing else {
+            super.magnify(with: event)
+            return
+        }
+        zoomImage(by: 1 + event.magnification,
+                  around: zoomAnchor(convert(event.locationInWindow, from: nil)))
+    }
+
+    /// 光标在图上就以光标为中心缩放，否则以当前可视区域的中心缩放
+    private func zoomAnchor(_ p: NSPoint) -> NSPoint {
+        if imageRect.contains(p) { return p }
+        let vis = bounds.intersection(imageRect)
+        if !vis.isEmpty { return NSPoint(x: vis.midX, y: vis.midY) }
+        return NSPoint(x: bounds.midX, y: bounds.midY)
     }
 
     private func zoomImage(by factor: CGFloat, around p: NSPoint) {
         let old = imageRect
         guard old.width > 1 else { return }
+        let maxW = max(bounds.width * 5, CGFloat(imageCG?.width ?? 1600))
         var w = old.width * factor
-        w = min(bounds.width * 3, max(60, w))
+        w = min(maxW, max(80, w))
         let k = w / old.width
         let h = old.height * k
         let origin = NSPoint(x: p.x - (p.x - old.minX) * k, y: p.y - (p.y - old.minY) * k)
@@ -902,7 +1024,10 @@ final class OverlayView: NSView {
         let h = ts.height + 6
         var y = r.minY - h - 6
         if y < 2 { y = r.minY + 6 }
-        let chip = NSRect(x: r.minX, y: y, width: ts.width + 14, height: h)
+        y = min(max(2, y), max(2, bounds.height - h - 2))
+        let chipW = ts.width + 14
+        let chipX = min(max(2, r.minX), max(2, bounds.width - chipW - 6))
+        let chip = NSRect(x: chipX, y: y, width: chipW, height: h)
         let button = NSRect(x: chip.maxX + 4, y: chip.minY, width: h, height: h)
         return (chip, button)
     }
@@ -965,6 +1090,13 @@ final class OverlayView: NSView {
     }
 
     func debugChipFrames() -> (NSRect, NSRect) { sizeChipFrames(for: selRect) }
+    func debugZoom(_ factor: CGFloat, at p: NSPoint) {
+        zoomImage(by: factor, around: zoomAnchor(p))
+        needsDisplay = true
+    }
+    var debugMinimap: (NSRect, NSRect) { layoutMinimap(); return (minimapPanel, minimapContent) }
+    var debugImageRect: NSRect { imageRect }
+    var debugMinimapVisible: Bool { minimapVisible }
     var debugPixelText: String { pixelSizeText(selRect) }
 
     private func applyNamedRatio(_ name: String) {

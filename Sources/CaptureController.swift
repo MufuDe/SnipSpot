@@ -95,10 +95,31 @@ final class CaptureController {
         start(mode: .normal, preset: r)
     }
 
-    /// 滚动捕获
+    /// 滚动捕获：自动滚屏抓帧，拼完把长图交给编辑器
     func startScroll(viewRect: NSRect, screen: NSScreen) {
         let session = ScrollSession(screen: screen, rect: viewRect)
+        session.onImage = { [weak self] img, scr in
+            self?.editImage(img, on: scr)
+        }
         session.start()
+    }
+
+    /// 打开一张现成的图编辑（滚动捕获结果）
+    func editImage(_ img: NSImage, on screen: NSScreen) {
+        guard !active else { return }
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(data: nil, width: 2, height: 2, bitsPerComponent: 8,
+                                  bytesPerRow: 0, space: cs,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let cg = ctx.makeImage() else { return }
+        let placeholder = NSImage(cgImage: cg, size: screen.frame.size)
+        let shot = ScreenShot(screen: screen, cg: cg, image: placeholder,
+                              pixelated: placeholder, sampler: nil, scale: 1)
+        active = true
+        NSApp.activate(ignoringOtherApps: true)
+        present([shot]) { view in
+            view.configureForImage(img)
+        }
     }
 
     private func applyPreset(_ r: NSRect) {

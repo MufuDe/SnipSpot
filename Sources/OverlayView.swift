@@ -53,6 +53,11 @@ final class OverlayView: NSView {
     private var scrollRunning = false
     /// 用户自己框出来的区域（切到“建议窗口”后 selRect 会变成窗口，这里留底）
     private var ownRect: NSRect = .zero
+    /// 还没开始拖之前：光标下自动识别出的“最小规则矩形”，点一下就能选它
+    private var hoverRect: NSRect?
+    private var hoverPending: NSRect?
+    private var hoverPendingStart: NSPoint = .zero
+    private var lastHoverQuery: (point: NSPoint, at: Date)?
     /// 松手后自动识别出的、和选区最贴合的窗口
     private var suggestRect: NSRect?
     private var usingSuggestion = false
@@ -204,6 +209,7 @@ final class OverlayView: NSView {
             FileHandle.standardError.write("win=\(event.locationInWindow) view=\(p) bounds=\(bounds) screen=\(String(describing: window?.frame)) scale=\(shot.scale)\n".data(using: .utf8)!)
         }
         if mode == .selecting { needsDisplay = true }
+        updateHoverRect(at: p)
         // 松手后：鼠标移进建议的窗口就用窗口，移回自己框的范围就用自己框的
         if mode == .selecting, scrollOnRelease, suggestRect != nil, countdownLeft > 0 {
             if let sug = suggestRect, sug.insetBy(dx: -1, dy: -1).contains(p) {
@@ -231,6 +237,14 @@ final class OverlayView: NSView {
         if mode == .selecting, scrollOnRelease, suggestRect != nil, countdownLeft > 0,
            selRect.width > 3, selRect.insetBy(dx: -1, dy: -1).contains(p) {
             startScrollNow()
+            return
+        }
+        // 还没开始拖，光标停在一个识别出来的矩形里：先记着，松手时没拖动就选它
+        if mode == .selecting, let h = hoverRect, startPoint == nil,
+           h.insetBy(dx: -1, dy: -1).contains(p), event.clickCount == 1 {
+            hoverPending = h
+            hoverPendingStart = p
+            dragPoint = p
             return
         }
         cancelCountdown()
@@ -327,6 +341,14 @@ final class OverlayView: NSView {
             needsDisplay = true
             return
         }
+        if hoverPending != nil {
+            let dist = hypot(p.x - hoverPendingStart.x, p.y - hoverPendingStart.y)
+            if dist > 3 {
+                hoverPending = nil
+                hoverRect = nil
+                startPoint = hoverPendingStart
+            }
+        }
         if mode == .selecting, let s = startPoint {
             selRect = AnnotationRenderer.normalized(s, p)
             needsDisplay = true
@@ -342,6 +364,15 @@ final class OverlayView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if let h = hoverPending {
+            hoverPending = nil
+            hoverRect = nil
+            selRect = h
+            dragPoint = NSPoint(x: h.midX, y: h.midY)
+            startPoint = nil
+            acceptSelection(h)
+            return
+        }
         if minimapDragging { minimapDragging = false; needsDisplay = true; return }
         if panFrom != nil { panFrom = nil; needsDisplay = true; return }
 
@@ -423,6 +454,53 @@ final class OverlayView: NSView {
         RunLoop.main.add(t, forMode: .common)
         countdownTimer = t
         needsDisplay = true
+    }
+
+    // MARK: - 悬停识别（还没按下拖动时）
+
+    /// 鼠标停在哪，就把那块“最小规则矩形”框出来；点一下直接选它
+    private func updateHoverRect(at p: NSPoint) {
+        let canHover = (mode == .selecting && startPoint == nil && selRect.width < 4
+                        && !scrollRunning && imageSource == nil && editTarget == nil
+                        && countdownLeft == 0)
+        guard canHover, AXIsProcessTrusted() else {
+            if hoverRect != nil { hoverRect = nil; needsDisplay = true }
+            return
+        }
+        // 别每移动 1px 就查一次 AX，太浪费
+        if let last = lastHoverQuery, Date().timeIntervalSince(last.at) < 0.12,
+           hypot(p.x - last.point.x, p.y - last.point.y) < 6 { return }
+        lastHoverQuery = (p, Date())
+
+        let scr = shot.screen
+        let H = NSScreen.screens.first?.frame.maxY ?? scr.frame.maxY
+        let global = CGPoint(x: p.x + scr.frame.minX, y: p.y + (H - scr.frame.maxY))
+        guard let g = HoverRegion.detect(at: global, limitTo: scr) else {
+            if hoverRect != nil { hoverRect = nil; needsDisplay = true }
+            return
+        }
+        let r = NSRect(x: g.minX - scr.frame.minX,
+                       y: g.minY - (H - scr.frame.maxY),
+                       width: g.width, height: g.height)
+        if hoverRect != r {
+            hoverRect = r
+            needsDisplay = true
+        }
+    }
+
+    /// 直接采用某个矩形作为选区（点选识别出来的那块区域时用）
+    private func acceptSelection(_ r: NSRect) {
+        if scrollOnRelease {
+            ownRect = r
+            usingSuggestion = false
+            suggestRect = suggestedWindowRect(for: r)
+            scheduleCountdown()
+            needsDisplay = true
+        } else if autoCopyOnRelease {
+            copyNow()
+        } else {
+            enterEditing()
+        }
     }
 
     /// 切换“自己的框 / 建议的窗口”时重新给一次倒计时，别让人刚移过去就被抓走
@@ -880,6 +958,7 @@ final class OverlayView: NSView {
             return
         }
 
+        drawHoverRect()
         drawSelectionFrame()
         drawSuggestionFrame()
 
@@ -894,6 +973,30 @@ final class OverlayView: NSView {
             drawHint()
         }
         drawMagnifier()
+    }
+
+    /// 还没开始拖时，把光标下识别出来的那块区域框出来（点一下就选它）
+    private func drawHoverRect() {
+        guard mode == .selecting, let h = hoverRect, selRect.width < 4, !scrollRunning else { return }
+        let path = NSBezierPath(roundedRect: h, xRadius: 3, yRadius: 3)
+        NSColor.white.withAlphaComponent(0.07).setFill()
+        path.fill()
+        NSColor.white.withAlphaComponent(0.95).setStroke()
+        path.lineWidth = 1.6
+        path.stroke()
+
+        let text = "\(Int(h.width.rounded())) × \(Int(h.height.rounded())) · 单击选中这块"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: NSColor.white
+        ]
+        let ts = (text as NSString).size(withAttributes: attrs)
+        var ly = h.maxY + 4
+        if ly + ts.height + 6 > bounds.maxY { ly = h.maxY - ts.height - 8 }
+        let bg = NSRect(x: h.minX, y: ly - 2, width: ts.width + 12, height: ts.height + 4)
+        NSColor.black.withAlphaComponent(0.6).setFill()
+        NSBezierPath(roundedRect: bg, xRadius: 4, yRadius: 4).fill()
+        (text as NSString).draw(at: NSPoint(x: bg.minX + 6, y: ly), withAttributes: attrs)
     }
 
     /// 滚动捕获松手后：把“识别到的窗口”用虚线框出来，

@@ -305,6 +305,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 55) { t.invalidate(); session.finish() }
             return
         }
+        if CommandLine.arguments.contains("--test-hover") {
+            // 调试：开框选覆盖层，然后把光标挪到指定位置，看“悬停自动识别”框住了什么
+            let args = CommandLine.arguments
+            let i = args.firstIndex(of: "--test-hover") ?? 0
+            let px = CGFloat(Double(args[safe: i + 1] ?? "") ?? 760)
+            let py = CGFloat(Double(args[safe: i + 2] ?? "") ?? 300)
+            CaptureController.shared.start(mode: .normal)
+            for (i, delay) in [1.6, 2.4, 3.2].enumerated() {
+                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                    // 光靠 warp 不会给 App 发 mouseMoved，这里手动补一个
+                    let pt = CGPoint(x: px + CGFloat(i % 2) * 7, y: py)
+                    CGWarpMouseCursorPosition(pt)
+                    CGAssociateMouseAndMouseCursorPosition(1)
+                    if let ev = CGEvent(mouseEventSource: nil, mouseType: .mouseMoved,
+                                        mouseCursorPosition: pt, mouseButton: .left) {
+                        ev.post(tap: .cghidEventTap)
+                    }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
+                // 模拟单击：验证“点一下就采用这块”
+                let pt = CGPoint(x: px, y: py)
+                CGEvent(mouseEventSource: nil, mouseType: .leftMouseDown,
+                        mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                    CGEvent(mouseEventSource: nil, mouseType: .leftMouseUp,
+                            mouseCursorPosition: pt, mouseButton: .left)?.post(tap: .cghidEventTap)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { NSApp.terminate(nil) }
+            return
+        }
         if CommandLine.arguments.contains("--test-scrollsuggest") {
             CaptureController.shared.start(mode: .scroll, ignoringDelay: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
@@ -1303,5 +1335,11 @@ extension AppDelegate {
             return nil
         }
         return search(app, 0)
+    }
+}
+
+extension Collection where Index == Int {
+    subscript(safe index: Index) -> Element? {
+        indices.contains(index) ? self[index] : nil
     }
 }

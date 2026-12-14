@@ -401,6 +401,11 @@ final class OverlayView: NSView {
         annotations.append(m)
     }
 
+    /// 调试：走真正的"贴图"路径，用来核对贴图窗口位置
+    func debugPin() {
+        commitPin()
+    }
+
     func renderResult() -> NSImage? {
         finishTextInput(commit: true)
         let r = selRect.intersection(bounds)
@@ -472,10 +477,13 @@ final class OverlayView: NSView {
     private func commitPin() {
         guard let img = renderResult() else { controller.cancel(); return }
         History.add(img)
+        // selRect 是"窗口内 flipped 坐标"（左上为原点、y 向下），
+        // 贴图窗口用的是屏幕全局坐标（左下原点），必须换算，否则贴图会跑到别处。
+        let r = selRect.intersection(bounds)
+        let frame = shot.screen.frame
+        let origin = NSPoint(x: frame.minX + r.minX, y: frame.maxY - r.maxY)
         controller.finish(message: nil)
-        PinManager.pin(image: img,
-                                at: NSPoint(x: selRect.minX, y: selRect.minY),
-                                screen: shot.screen)
+        PinManager.pin(image: img, at: origin, screen: shot.screen)
     }
 
     // MARK: - 绘制
@@ -555,6 +563,7 @@ final class OverlayView: NSView {
     }
 
     private func drawHint() {
+        guard Settings.hintsEnabled else { return }
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 13, weight: .medium),
             .foregroundColor: NSColor.white

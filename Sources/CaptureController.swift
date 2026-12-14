@@ -214,6 +214,7 @@ final class CaptureController {
 
     func finish(message: String?) {
         teardown()
+        if let message { Toast.show(message) }
     }
 
     func hideOverlaysForPanel() {

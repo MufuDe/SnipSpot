@@ -15,6 +15,37 @@ enum Settings {
         get { UserDefaults.standard.bool(forKey: "shownPinDoubleClickTip") }
         set { UserDefaults.standard.set(newValue, forKey: "shownPinDoubleClickTip") }
     }
+
+    /// 最近捕获里显示多少条（1...100，默认 10）
+    static var recentCount: Int {
+        get {
+            let v = UserDefaults.standard.object(forKey: "recentCount") as? Int ?? 10
+            return min(100, max(1, v))
+        }
+        set { UserDefaults.standard.set(min(100, max(1, newValue)), forKey: "recentCount") }
+    }
+
+    /// 延时捕获：0 表示无延时，其余为秒
+    static var captureDelay: Int {
+        get { UserDefaults.standard.object(forKey: "captureDelay") as? Int ?? 0 }
+        set { UserDefaults.standard.set(max(0, newValue), forKey: "captureDelay") }
+    }
+
+    /// 上一次框选的区域（屏幕坐标，Cocoa 左下原点）
+    static var lastRegion: [String: CGFloat]? {
+        get { UserDefaults.standard.dictionary(forKey: "lastRegion") as? [String: CGFloat] }
+        set { UserDefaults.standard.set(newValue, forKey: "lastRegion") }
+    }
+
+    static func saveLastRegion(_ rect: NSRect) {
+        lastRegion = ["x": rect.minX, "y": rect.minY, "w": rect.width, "h": rect.height]
+    }
+
+    static var lastRegionRect: NSRect? {
+        guard let d = lastRegion, let x = d["x"], let y = d["y"],
+              let w = d["w"], let h = d["h"], w > 4, h > 4 else { return nil }
+        return NSRect(x: x, y: y, width: w, height: h)
+    }
 }
 
 /// 轻量提示气泡：无边框、不可交互、几秒后淡出

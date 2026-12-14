@@ -398,6 +398,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { NSApp.terminate(nil) }
             return
         }
+        if CommandLine.arguments.contains("--test-ocrflow") {
+            // 真鼠标链路：进入 OCR 框选 → 拖一个矩形 → 松手 → 应弹结果面板
+            CaptureController.shared.start(mode: .ocr, ignoringDelay: true)
+            let a = CommandLine.arguments
+            let idx = a.firstIndex(of: "--test-ocrflow") ?? 0
+            let x = Double(a[safe: idx + 1] ?? "") ?? 260
+            let y = Double(a[safe: idx + 2] ?? "") ?? 320
+            let w = Double(a[safe: idx + 3] ?? "") ?? 760
+            let hh = Double(a[safe: idx + 4] ?? "") ?? 320
+            func post(_ type: CGEventType, _ p: CGPoint) {
+                if let e = CGEvent(mouseEventSource: nil, mouseType: type,
+                                   mouseCursorPosition: p, mouseButton: .left) {
+                    e.post(tap: .cghidEventTap)
+                }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.2) {
+                let p0 = CGPoint(x: x, y: y)
+                post(.mouseMoved, p0)
+                usleep(150_000)
+                post(.leftMouseDown, p0)
+                let steps = 16
+                for i in 1...steps {
+                    let p = CGPoint(x: x + w * Double(i) / Double(steps),
+                                    y: y + hh * Double(i) / Double(steps))
+                    usleep(30_000)
+                    post(.leftMouseDragged, p)
+                }
+                usleep(120_000)
+                post(.leftMouseUp, CGPoint(x: x + w, y: y + hh))
+                print("已模拟拖选：\(x),\(y) \(w)x\(hh)")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.2) {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                p.arguments = ["-x", "/tmp/of1.png"]
+                try? p.run(); p.waitUntilExit()
+                print("面板是否在屏幕上=\(OCRResultPanel.isShowing)")
+                NSApp.terminate(nil)
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-scrollselect") {
             CaptureController.shared.start(mode: .scroll, ignoringDelay: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
@@ -618,6 +659,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-ocrpanel") {
+            let path = CommandLine.arguments[safe: i + 1] ?? "/tmp/ocr2.png"
+            guard let img = NSImage(contentsOfFile: path),
+                  let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                print("读不到图片：\(path)"); NSApp.terminate(nil); return
+            }
+            let r = OCRService.recognize(cg)
+            OCRResultPanel.show(r)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                p.arguments = ["-x", "/tmp/op1.png"]
+                try? p.run(); p.waitUntilExit()
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-qr") {
+            let text = "https://github.com/MufuDe/SnipSpot"
+            let f = CIFilter(name: "CIQRCodeGenerator")!
+            f.setValue(text.data(using: .utf8), forKey: "inputMessage")
+            f.setValue("H", forKey: "inputCorrectionLevel")
+            let ci = f.outputImage!.transformed(by: CGAffineTransform(scaleX: 12, y: 12))
+            let ctx = CIContext()
+            if let cg = ctx.createCGImage(ci, from: ci.extent) {
+                let r = OCRService.recognize(cg)
+                print("二维码测试 \(cg.width)x\(cg.height)")
+                print("摘要：\(r.summary)")
+                print("codes=\(r.codes)  kinds=\(r.codeKinds)")
+                print("文字行数=\(r.lines.count)")
+                try? ctx.writePNGRepresentation(of: ci, to: URL(fileURLWithPath: "/tmp/qr1.png"), format: .RGBA8, colorSpace: CGColorSpaceCreateDeviceRGB())
+            }
+            NSApp.terminate(nil)
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-ocr") {
+            let path = CommandLine.arguments[safe: i + 1] ?? "/tmp/plain.png"
+            guard let img = NSImage(contentsOfFile: path),
+                  let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                print("读不到图片：\(path)"); NSApp.terminate(nil); return
+            }
+            print("识别 \(path)  \(cg.width)x\(cg.height)")
+            let r = OCRService.recognize(cg)
+            print("摘要：\(r.summary)")
+            print("---- 文字 ----")
+            print(r.text)
+            if !r.codes.isEmpty {
+                print("---- 码 ----")
+                for (k, c) in zip(r.codeKinds, r.codes) { print("\(k): \(c)") }
+            }
+            NSApp.terminate(nil)
+            return
+        }
+        if CommandLine.arguments.contains("--test-sizeopen") {
+            CaptureController.shared.startDemo(editMode: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                guard let v = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first else {
+                    NSApp.terminate(nil); return
+                }
+                v.debugOpenSizeEditor(CommandLine.arguments.contains("right"))
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9) { NSApp.terminate(nil) }
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-size") {
+            let spec = CommandLine.arguments[safe: i + 1] ?? "800 × 600"
+            CaptureController.shared.startDemo(editMode: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                guard let v = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first else {
+                    print("没有覆盖层"); NSApp.terminate(nil); return
+                }
+                print("初始：\(v.debugPixelText)")
+                v.debugSize(spec)
+                print("输入 \(spec) → \(v.debugPixelText)  sel=\(v.selRect)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { NSApp.terminate(nil) }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-ratio") {
             CaptureController.shared.startDemo(editMode: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
@@ -787,6 +906,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 fn: keyEquivalent(UInt32(NSF1FunctionKey), .command))
         addItem(menu, "自定义截屏", "quicksave", #selector(quickSave),
                 fn: keyEquivalent(UInt32(NSF1FunctionKey), .shift))
+        addItem(menu, "捕获 OCR & QR", "ocr", #selector(ocrCapture),
+                fn: keyEquivalent(UInt32(Character("t").asciiValue!), [.command, .shift]))
         addItem(menu, "捕获上次区域", "lastregion", #selector(captureLast),
                 fn: keyEquivalent(UInt32(NSF1FunctionKey), .option))
         addItem(menu, "滚动捕获…", "scroll", #selector(scrollCapture))
@@ -894,6 +1015,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             .init(keyCode: KeyCode.p, modifiers: Mods.option | Mods.shift, name: "⌥⇧P") { [weak self] in
                 self?.pinClipboard()
+            },
+            .init(keyCode: KeyCode.t, modifiers: Mods.cmd | Mods.shift, name: "⇧⌘T") { [weak self] in
+                self?.ocrCapture()
             }
         ])
         if !HotKeyCenter.shared.failedNames.isEmpty,
@@ -955,6 +1079,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Settings.hintsEnabled {
             Toast.show("已开启屏幕提示")
         }
+    }
+
+    @objc private func ocrCapture() {
+        Log.write("动作：捕获 OCR & QR")
+        CaptureController.shared.start(mode: .ocr)
     }
 
     @objc private func captureLast() {

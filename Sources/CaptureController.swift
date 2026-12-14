@@ -4,6 +4,7 @@ enum CaptureMode {
     case normal      // 框选 + 工具栏（F1）
     case autoCopy    // 松开鼠标直接复制（⌘F1）
     case scroll      // 框选后直接开始滚动捕获
+    case ocr         // 框选后识别文字 / 二维码
 }
 
 @MainActor
@@ -76,6 +77,7 @@ final class CaptureController {
             let view = OverlayView(shot: shot, controller: self)
             view.autoCopyOnRelease = (mode == .autoCopy)
             view.scrollOnRelease = (mode == .scroll)
+            view.ocrOnRelease = (mode == .ocr)
             view.frame = NSRect(origin: .zero, size: shot.screen.frame.size)
             w.contentView = view
             w.setFrame(shot.screen.frame, display: true)
@@ -113,6 +115,30 @@ final class CaptureController {
             self.editImage(img, on: scr)
         }
         session.start()
+    }
+
+    /// 框选完直接识别文字 / 二维码
+    func finishOCR(from view: OverlayView, rect: NSRect) {
+        guard let cg = view.cropCleanCG(rect) else {
+            teardown()
+            Toast.show("这块没裁到内容，再试一次")
+            return
+        }
+        teardown()
+        Toast.show("正在识别文字 / 二维码…")
+        DispatchQueue.global(qos: .userInitiated).async {
+            let r = OCRService.recognize(cg)
+            DispatchQueue.main.async {
+                guard !r.isEmpty else {
+                    Toast.show("这块里没识别到文字或二维码")
+                    return
+                }
+                let pb = NSPasteboard.general
+                pb.clearContents()
+                pb.setString(r.text.isEmpty ? (r.codes.first ?? "") : r.text, forType: .string)
+                OCRResultPanel.show(r)
+            }
+        }
     }
 
     /// 打开一张现成的图编辑（滚动捕获结果）

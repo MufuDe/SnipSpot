@@ -266,6 +266,18 @@ final class OverlayView: NSView {
                 panFrom = (p, imageRect)
                 return
             }
+            // 四角/四边中点拉伸
+            if let h = hitResizeHandle(p) {
+                resizeHandle = h
+                resizeBase = selRect
+                return
+            }
+            // 上方抓手：整体拖动截图区域
+            if movePillRect(for: selRect).insetBy(dx: -2, dy: -2).contains(p) {
+                moveBase = (p, selRect)
+                NSCursor.closedHand.set()
+                return
+            }
             let parts = sizeChipParts(for: selRect)
             if parts.button.contains(p) {
                 showRatioMenu(from: parts.button)
@@ -334,6 +346,23 @@ final class OverlayView: NSView {
             minimapJump(to: p)
             return
         }
+        if let base = moveBase {
+            var r = base.rect
+            r.origin.x = base.rect.minX + (p.x - base.mouse.x)
+            r.origin.y = base.rect.minY + (p.y - base.mouse.y)
+            r.origin.x = max(-r.width * 0.25, min(bounds.width - r.width * 0.75, r.origin.x))
+            r.origin.y = max(-r.height * 0.25, min(bounds.height - r.height * 0.75, r.origin.y))
+            selRect = r
+            layoutToolbar()
+            needsDisplay = true
+            return
+        }
+        if let h = resizeHandle {
+            selRect = resized(resizeBase, handle: h, to: p)
+            layoutToolbar()
+            needsDisplay = true
+            return
+        }
         if let start = panFrom {
             let target = NSRect(x: start.rect.minX + (p.x - start.mouse.x),
                                 y: start.rect.minY + (p.y - start.mouse.y),
@@ -376,6 +405,8 @@ final class OverlayView: NSView {
             return
         }
         if minimapDragging { minimapDragging = false; needsDisplay = true; return }
+        if moveBase != nil { moveBase = nil; NSCursor.arrow.set(); layoutToolbar(); needsDisplay = true; return }
+        if resizeHandle != nil { resizeHandle = nil; layoutToolbar(); needsDisplay = true; return }
         if panFrom != nil { panFrom = nil; needsDisplay = true; return }
 
         if mode == .editing {
@@ -736,6 +767,12 @@ final class OverlayView: NSView {
             }
             return false
         }
+        if event.keyCode == 49 { // 空格
+            toolbarHidden.toggle()
+            layoutToolbar()
+            needsDisplay = true
+            return true
+        }
         if event.keyCode == 36 || event.keyCode == 76 { commitCopy(); return true }
         if mods.contains(.command) {
             switch event.charactersIgnoringModifiers?.lowercased() {
@@ -813,9 +850,17 @@ final class OverlayView: NSView {
     }
 
     private(set) var toolbarRect: NSRect = .zero
+    /// 空格隐藏工具栏（再按一次回来）
+    private var toolbarHidden = false
+    private var resizeHandle: ResizeHandle?
+    private var resizeBase: NSRect = .zero
+    private var moveBase: (mouse: NSPoint, rect: NSRect)?
+    private var moveHover = false
+
+    enum ResizeHandle { case tl, t, tr, l, r, bl, b, br }
 
     private func hitToolbar(_ p: NSPoint) -> Int? {
-        guard mode == .editing, toolbarRect.contains(p) else { return nil }
+        guard mode == .editing, !toolbarHidden, toolbarRect.contains(p) else { return nil }
         return toolbarItems.firstIndex { $0.rect.contains(p) }
     }
 
@@ -1353,16 +1398,142 @@ final class OverlayView: NSView {
         NSColor.white.withAlphaComponent(0.95).setStroke()
         path.stroke()
 
-        // 四角把手
-        let corners: [NSPoint] = [NSPoint(x: selRect.minX, y: selRect.minY),
-                                  NSPoint(x: selRect.maxX, y: selRect.minY),
-                                  NSPoint(x: selRect.minX, y: selRect.maxY),
-                                  NSPoint(x: selRect.maxX, y: selRect.maxY)]
-        NSColor.white.setFill()
-        for c in corners {
-            NSRect(x: c.x - 2.5, y: c.y - 2.5, width: 5, height: 5).fill()
+        if mode == .editing {
+            // 8 个把手（四角 + 四边中点）
+            let hs = handlePoints(selRect)
+            let s: CGFloat = 9
+            NSColor.white.setFill()
+            NSColor.black.withAlphaComponent(0.5).setStroke()
+            for pt in hs {
+                let r = NSRect(x: pt.x - s / 2, y: pt.y - s / 2, width: s, height: s)
+                let bp = NSBezierPath(roundedRect: r, xRadius: 2, yRadius: 2)
+                bp.lineWidth = 1
+                bp.fill()
+                bp.stroke()
+            }
+            drawMovePill(selRect)
+            drawSizeLabel(selRect)
+        } else {
+            let corners: [NSPoint] = [NSPoint(x: selRect.minX, y: selRect.minY),
+                                      NSPoint(x: selRect.maxX, y: selRect.minY),
+                                      NSPoint(x: selRect.minX, y: selRect.maxY),
+                                      NSPoint(x: selRect.maxX, y: selRect.maxY)]
+            NSColor.white.setFill()
+            for c in corners {
+                NSRect(x: c.x - 2.5, y: c.y - 2.5, width: 5, height: 5).fill()
+            }
         }
-        if mode == .editing { drawSizeLabel(selRect) }
+    }
+
+    // MARK: - 拉伸 / 拖动
+
+    private func handlePoints(_ r: NSRect) -> [NSPoint] {
+        [NSPoint(x: r.minX, y: r.minY), NSPoint(x: r.midX, y: r.minY), NSPoint(x: r.maxX, y: r.minY),
+         NSPoint(x: r.minX, y: r.midY), NSPoint(x: r.maxX, y: r.midY),
+         NSPoint(x: r.minX, y: r.maxY), NSPoint(x: r.midX, y: r.maxY), NSPoint(x: r.maxX, y: r.maxY)]
+    }
+
+    private func hitResizeHandle(_ p: NSPoint) -> ResizeHandle? {
+        guard mode == .editing else { return nil }
+        let list: [(ResizeHandle, NSPoint)] = [
+            (.tl, NSPoint(x: selRect.minX, y: selRect.minY)),
+            (.t,  NSPoint(x: selRect.midX, y: selRect.minY)),
+            (.tr, NSPoint(x: selRect.maxX, y: selRect.minY)),
+            (.l,  NSPoint(x: selRect.minX, y: selRect.midY)),
+            (.r,  NSPoint(x: selRect.maxX, y: selRect.midY)),
+            (.bl, NSPoint(x: selRect.minX, y: selRect.maxY)),
+            (.b,  NSPoint(x: selRect.midX, y: selRect.maxY)),
+            (.br, NSPoint(x: selRect.maxX, y: selRect.maxY))]
+        for (h, c) in list where abs(p.x - c.x) <= 6 && abs(p.y - c.y) <= 6 { return h }
+        return nil
+    }
+
+    private func resized(_ base: NSRect, handle: ResizeHandle, to p: NSPoint) -> NSRect {
+        let minSide: CGFloat = 16
+        var x0 = base.minX, y0 = base.minY, x1 = base.maxX, y1 = base.maxY
+        switch handle {
+        case .tl: x0 = p.x; y0 = p.y
+        case .t:  y0 = p.y
+        case .tr: x1 = p.x; y0 = p.y
+        case .l:  x0 = p.x
+        case .r:  x1 = p.x
+        case .bl: x0 = p.x; y1 = p.y
+        case .b:  y1 = p.y
+        case .br: x1 = p.x; y1 = p.y
+        }
+        x0 = max(0, min(x0, x1 - minSide)); x1 = min(bounds.width, max(x1, x0 + minSide))
+        y0 = max(0, min(y0, y1 - minSide)); y1 = min(bounds.height, max(y1, y0 + minSide))
+        return NSRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+    }
+
+    // MARK: - 调试：模拟拖动（走真实的事件路径）
+
+    func debugSyntheticDrag(from a: NSPoint, to b: NSPoint) {
+        guard let win = window else { return }
+        func ev(_ type: NSEvent.EventType, _ p: NSPoint) -> NSEvent {
+            let wp = convert(p, to: nil)
+            return NSEvent.mouseEvent(with: type, location: wp, modifierFlags: [],
+                                      timestamp: ProcessInfo.processInfo.systemUptime,
+                                      windowNumber: win.windowNumber, context: nil,
+                                      eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        mouseDown(with: ev(.leftMouseDown, a))
+        for i in 1...10 {
+            let f = CGFloat(i) / 10
+            mouseDragged(with: ev(.leftMouseDragged,
+                                  NSPoint(x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f)))
+        }
+        mouseUp(with: ev(.leftMouseUp, b))
+    }
+
+    var debugSelRect: NSRect { selRect }
+    var debugPillRect: NSRect { movePillRect(for: selRect) }
+    var debugToolbarHidden: Bool { toolbarHidden }
+    func debugPressSpace() {
+        guard let win = window,
+              let e = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                       timestamp: ProcessInfo.processInfo.systemUptime,
+                                       windowNumber: win.windowNumber, context: nil,
+                                       characters: " ", charactersIgnoringModifiers: " ",
+                                       isARepeat: false, keyCode: 49) else { return }
+        keyDown(with: e)
+    }
+
+    func movePillRect(for r: NSRect) -> NSRect {
+        let w: CGFloat = 46, h: CGFloat = 20
+        var x = r.midX - w / 2
+        let chip = sizeChipParts(for: r).chip
+        if chip.maxX + 6 > x { x = chip.maxX + 6 }
+        x = max(4, min(bounds.width - w - 4, x))
+        var y = r.minY - h - 7
+        if y < 2 { y = r.maxY + 7 }
+        return NSRect(x: x, y: y, width: w, height: h)
+    }
+
+    private func drawMovePill(_ r: NSRect) {
+        let pill = movePillRect(for: r)
+        guard pill.maxY < bounds.height + 30, pill.width > 0 else { return }
+        let bg = NSBezierPath(roundedRect: pill, xRadius: 7, yRadius: 7)
+        NSColor(white: 0.15, alpha: 0.9).setFill()
+        bg.fill()
+        NSColor.white.withAlphaComponent(0.22).setStroke()
+        bg.lineWidth = 1
+        bg.stroke()
+        // ✥ 十字箭头
+        let c = NSPoint(x: pill.midX, y: pill.midY)
+        let p = NSBezierPath()
+        p.lineWidth = 1.3
+        p.lineCapStyle = .round
+        p.move(to: NSPoint(x: c.x - 6, y: c.y)); p.line(to: NSPoint(x: c.x + 6, y: c.y))
+        p.move(to: NSPoint(x: c.x, y: c.y - 5)); p.line(to: NSPoint(x: c.x, y: c.y + 5))
+        for (dx, dy, hx, hy) in [(CGFloat(-6), CGFloat(0), CGFloat(1), CGFloat(0)), (6, 0, -1, 0), (0, -5, 0, 1), (0, 5, 0, -1)] {
+            p.move(to: NSPoint(x: c.x + dx, y: c.y + dy))
+            p.line(to: NSPoint(x: c.x + dx + hx * 3 + (hy != 0 ? -2 : 0), y: c.y + dy + hy * 3 + (hx != 0 ? -2 : 0)))
+            p.move(to: NSPoint(x: c.x + dx, y: c.y + dy))
+            p.line(to: NSPoint(x: c.x + dx + hx * 3 + (hy != 0 ? 2 : 0), y: c.y + dy + hy * 3 + (hx != 0 ? 2 : 0)))
+        }
+        NSColor.white.setStroke()
+        p.stroke()
     }
 
     private func pixelSizeText(_ r: NSRect) -> String {
@@ -1789,7 +1960,7 @@ final class OverlayView: NSView {
     }
 
     private func drawToolbar() {
-        guard toolbarRect != .zero else { return }
+        guard toolbarRect != .zero, !toolbarHidden else { return }
         let bg = NSBezierPath(roundedRect: toolbarRect, xRadius: 9, yRadius: 9)
         NSColor(srgbRed: 0.13, green: 0.14, blue: 0.16, alpha: 0.95).setFill()
         bg.fill()

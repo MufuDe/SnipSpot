@@ -1,0 +1,439 @@
+import AppKit
+import AVFoundation
+import QuartzCore
+
+// MARK: - 图层模型
+
+struct VLayer {
+    enum Kind: Int, CaseIterable {
+        case zoom, text, blur, speed, freeze
+        var title: String {
+            switch self {
+            case .zoom: return "缩放"
+            case .text: return "文字"
+            case .blur: return "遮挡"
+            case .speed: return "速度"
+            case .freeze: return "冻结"
+            }
+        }
+        var symbol: String {
+            switch self {
+            case .zoom: return "plus.magnifyingglass"
+            case .text: return "textformat"
+            case .blur: return "eye.slash"
+            case .speed: return "speedometer"
+            case .freeze: return "pause.circle"
+            }
+        }
+        var color: NSColor {
+            switch self {
+            case .zoom: return NSColor(srgbRed: 0.36, green: 0.62, blue: 1.0, alpha: 1)
+            case .text: return NSColor(srgbRed: 0.98, green: 0.72, blue: 0.31, alpha: 1)
+            case .blur: return NSColor(srgbRed: 0.55, green: 0.55, blue: 0.62, alpha: 1)
+            case .speed: return NSColor(srgbRed: 0.42, green: 0.85, blue: 0.60, alpha: 1)
+            case .freeze: return NSColor(srgbRed: 0.92, green: 0.45, blue: 0.72, alpha: 1)
+            }
+        }
+    }
+
+    var kind: Kind
+    var start: Double
+    var duration: Double
+    var scale: CGFloat = 1.8                  // 缩放倍数
+    var focus = CGPoint(x: 0.5, y: 0.5)       // 缩放中心（归一化，0–1，左下原点）
+    var text: String = "文字"
+    var fontSize: CGFloat = 30
+    var textPos = CGPoint(x: 0.5, y: 0.18)    // 文字位置（归一化，左下原点）
+    var opacity: CGFloat = 0.78               // 遮挡不透明度
+    var blockRect = CGRect(x: 0.25, y: 0.3, width: 0.5, height: 0.4)  // 遮挡区域（归一化）
+    var rate: CGFloat = 2.0                   // 速度倍率
+
+    var end: Double { start + duration }
+}
+
+// MARK: - 图层轨道
+
+final class LayerTrackView: NSView {
+    var duration: Double = 0 { didSet { needsDisplay = true } }
+    var layers: [VLayer] = [] { didSet { needsDisplay = true } }
+    var selected: Int? { didSet { needsDisplay = true } }
+    var playhead: Double = 0 { didSet { needsDisplay = true } }
+
+    var onSelect: ((Int) -> Void)?
+    var onChange: ((Int, Double, Double) -> Void)?
+
+    private enum Drag { case none, move(index: Int, grabOffset: Double), tail(Int), head(Int) }
+    private var drag: Drag = .none
+
+    override var isFlipped: Bool { true }
+
+    private var laneH: CGFloat { 12 }
+
+    private func x(for t: Double) -> CGFloat {
+        guard duration > 0 else { return 0 }
+        return CGFloat(max(0, min(1, t / duration))) * bounds.width
+    }
+
+    private func time(at px: CGFloat) -> Double {
+        guard bounds.width > 1 else { return 0 }
+        return Double(max(0, min(1, px / bounds.width))) * duration
+    }
+
+    private func laneY(_ kind: VLayer.Kind) -> CGFloat {
+        CGFloat(kind.rawValue) * laneH + 2
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(white: 1.0, alpha: 0.05).setFill()
+        NSBezierPath(roundedRect: bounds, xRadius: 6, yRadius: 6).fill()
+        // 5 条泳道底色
+        for k in VLayer.Kind.allCases {
+            NSColor(white: 1.0, alpha: 0.03).setFill()
+            NSRect(x: 1, y: laneY(k), width: bounds.width - 2, height: laneH - 2).fill()
+        }
+        guard duration > 0 else { return }
+        for (i, l) in layers.enumerated() {
+            let r = NSRect(x: x(for: l.start), y: laneY(l.kind),
+                           width: max(6, x(for: l.end) - x(for: l.start)), height: laneH - 2)
+            let c = l.kind.color
+            (selected == i ? c : c.withAlphaComponent(0.75)).setFill()
+            let p = NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3)
+            p.fill()
+            if selected == i {
+                NSColor.white.setStroke()
+                p.lineWidth = 1.5
+                p.stroke()
+                NSColor.white.withAlphaComponent(0.9).setFill()
+                NSRect(x: r.maxX - 2, y: r.minY + 1, width: 2, height: r.height - 2).fill()
+            }
+            // 文字标签
+            if r.width > 42 {
+                let text = l.kind == .text ? l.text : l.kind.title
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 8.5, weight: .semibold),
+                    .foregroundColor: NSColor(white: 0.08, alpha: 0.9)
+                ]
+                let clipped = NSRect(x: r.minX + 4, y: r.minY + 1, width: r.width - 8, height: r.height - 2)
+                (text as NSString).draw(in: clipped, withAttributes: attrs)
+            }
+        }
+        // 播放头
+        let px = x(for: playhead)
+        NSColor.white.withAlphaComponent(0.9).setFill()
+        NSRect(x: px - 0.75, y: 0, width: 1.5, height: bounds.height).fill()
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        guard duration > 0 else { return }
+        // 从后往前命中，后加的画在上层
+        for i in layers.indices.reversed() {
+            let l = layers[i]
+            let r = NSRect(x: x(for: l.start), y: laneY(l.kind),
+                           width: max(6, x(for: l.end) - x(for: l.start)), height: laneH - 2)
+            guard r.contains(p) else { continue }
+            onSelect?(i)
+            if abs(p.x - r.maxX) < 5 {
+                drag = .tail(i)
+            } else if abs(p.x - r.minX) < 5 {
+                drag = .head(i)
+            } else {
+                drag = .move(index: i, grabOffset: time(at: p.x) - l.start)
+            }
+            return
+        }
+        // 点空白：不动
+        drag = .none
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let t = time(at: p.x)
+        switch drag {
+        case .none:
+            return
+        case let .move(i, offset):
+            guard i < layers.count else { return }
+            let minDur = 0.2
+            var s = t - offset
+            s = max(0, min(duration - minDur, s))
+            let d = min(layers[i].duration, duration - s)
+            layers[i].start = s
+            layers[i].duration = max(minDur, d)
+            onChange?(i, s, layers[i].duration)
+        case let .tail(i):
+            guard i < layers.count else { return }
+            let s = layers[i].start
+            var e = max(s + 0.2, min(duration, t))
+            e = min(e, duration)
+            layers[i].duration = e - s
+            onChange?(i, s, layers[i].duration)
+        case let .head(i):
+            guard i < layers.count else { return }
+            let e = layers[i].end
+            var s = min(max(0, t), e - 0.2)
+            s = max(0, s)
+            layers[i].start = s
+            layers[i].duration = e - s
+            onChange?(i, s, layers[i].duration)
+        }
+        needsDisplay = true
+    }
+
+    override func mouseUp(with event: NSEvent) { drag = .none }
+}
+
+// MARK: - 预览覆盖层（文字 / 遮挡 / 缩放提示）
+
+final class LayerOverlayView: NSView {
+    var layers: [VLayer] = [] { didSet { needsDisplay = true } }
+    var currentTime: Double = 0 { didSet { needsDisplay = true } }
+    var videoSize = CGSize(width: 16, height: 9) { didSet { needsDisplay = true } }
+
+    override var isFlipped: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    private func videoRect() -> NSRect {
+        guard videoSize.width > 1, videoSize.height > 1 else { return bounds }
+        let s = min(bounds.width / videoSize.width, bounds.height / videoSize.height)
+        let w = videoSize.width * s, h = videoSize.height * s
+        return NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !layers.isEmpty else { return }
+        let vr = videoRect()
+        for l in layers where l.start <= currentTime && currentTime <= l.end {
+            switch l.kind {
+            case .blur:
+                let r = NSRect(x: vr.minX + l.blockRect.minX * vr.width,
+                               y: vr.minY + (1 - l.blockRect.maxY) * vr.height,
+                               width: l.blockRect.width * vr.width,
+                               height: l.blockRect.height * vr.height)
+                NSColor(white: 0.05, alpha: l.opacity).setFill()
+                NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6).fill()
+            case .text:
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: l.fontSize, weight: .semibold),
+                    .foregroundColor: NSColor.white
+                ]
+                let size = (l.text as NSString).size(withAttributes: attrs)
+                let cx = vr.minX + l.textPos.x * vr.width
+                let cy = vr.minY + (1 - l.textPos.y) * vr.height
+                let shadow = NSShadow()
+                shadow.shadowColor = NSColor.black.withAlphaComponent(0.55)
+                shadow.shadowBlurRadius = 4
+                shadow.shadowOffset = NSSize(width: 0, height: -1)
+                var a = attrs
+                a[.shadow] = shadow
+                (l.text as NSString).draw(at: NSPoint(x: cx - size.width / 2, y: cy - size.height / 2),
+                                          withAttributes: a)
+            default:
+                break
+            }
+        }
+    }
+}
+
+// MARK: - 合成（导出用真正烧进画面）
+
+enum VEComposition {
+
+    struct Result {
+        let composition: AVMutableComposition
+        let videoComposition: AVMutableVideoComposition
+        let duration: CMTime
+        let renderSize: CGSize
+    }
+
+    /// 裁剪 + 速度/冻结铺成时间轴，缩放/文字/遮挡用 Core Image 逐帧烧进画面
+    static func build(asset: AVAsset, trimStart: Double, trimEnd: Double,
+                      layers: [VLayer]) -> Result? {
+        guard let vTrack = asset.tracks(withMediaType: .video).first else { return nil }
+        let pref = vTrack.preferredTransform
+        let natural = vTrack.naturalSize
+        let size = CGSize(width: abs(natural.applying(pref).width),
+                          height: abs(natural.applying(pref).height))
+
+        let comp = AVMutableComposition()
+        guard let cv = comp.addMutableTrack(withMediaType: .video,
+                                            preferredTrackID: kCMPersistentTrackID_Invalid) else { return nil }
+        let srcAudio = asset.tracks(withMediaType: .audio).first
+        let ca: AVMutableCompositionTrack? = srcAudio == nil ? nil
+            : comp.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid)
+
+        let timescale: CMTimeScale = 600
+        var outSec: Double = 0
+        struct Mapping { var srcStart: Double; var srcEnd: Double; var outStart: Double; var outEnd: Double }
+        var maps: [Mapping] = []
+
+        func insert(_ from: Double, _ to: Double, rate: Double) {
+            let dur = to - from
+            guard dur > 0.004 else { return }
+            let range = CMTimeRange(start: CMTime(seconds: from, preferredTimescale: timescale),
+                                    duration: CMTime(seconds: dur, preferredTimescale: timescale))
+            insertSilently { try cv.insertTimeRange(range, of: vTrack,
+                                                    at: CMTime(seconds: outSec, preferredTimescale: timescale)) }
+            if let ca, let srcAudio {
+                insertSilently { try ca.insertTimeRange(range, of: srcAudio,
+                                                        at: CMTime(seconds: outSec, preferredTimescale: timescale)) }
+            }
+            var outDur = dur / rate
+            if abs(rate - 1) > 0.001 {
+                let r = CMTimeRange(start: CMTime(seconds: outSec, preferredTimescale: timescale),
+                                    duration: CMTime(seconds: dur, preferredTimescale: timescale))
+                cv.scaleTimeRange(r, toDuration: CMTime(seconds: outDur, preferredTimescale: timescale))
+                if let ca {
+                    ca.scaleTimeRange(r, toDuration: CMTime(seconds: outDur, preferredTimescale: timescale))
+                }
+            }
+            outDur = max(0.004, outDur)
+            maps.append(Mapping(srcStart: from, srcEnd: to, outStart: outSec, outEnd: outSec + outDur))
+            outSec += outDur
+        }
+
+        func freeze(at t: Double, duration: Double) {
+            guard duration > 0.05 else { return }
+            let tick = 1.0 / 30.0
+            let range = CMTimeRange(start: CMTime(seconds: t, preferredTimescale: timescale),
+                                    duration: CMTime(seconds: tick, preferredTimescale: timescale))
+            insertSilently { try cv.insertTimeRange(range, of: vTrack,
+                                                    at: CMTime(seconds: outSec, preferredTimescale: timescale)) }
+            let r = CMTimeRange(start: CMTime(seconds: outSec, preferredTimescale: timescale),
+                                duration: CMTime(seconds: tick, preferredTimescale: timescale))
+            cv.scaleTimeRange(r, toDuration: CMTime(seconds: duration, preferredTimescale: timescale))
+            maps.append(Mapping(srcStart: t, srcEnd: t + tick, outStart: outSec, outEnd: outSec + duration))
+            outSec += duration
+        }
+
+        let events = layers.filter { $0.kind == .speed || $0.kind == .freeze }
+            .sorted { $0.start < $1.start }
+        var cursor = trimStart
+        for e in events {
+            let s = max(trimStart, min(trimEnd, e.start))
+            if s > cursor + 0.004 { insert(cursor, s, rate: 1) }
+            if e.kind == .speed {
+                let to = max(s, min(trimEnd, e.start + e.duration))
+                insert(s, to, rate: Double(max(0.1, e.rate)))
+                cursor = to
+            } else {
+                freeze(at: s, duration: e.duration)
+                cursor = s
+            }
+        }
+        if trimEnd > cursor + 0.004 { insert(cursor, trimEnd, rate: 1) }
+
+        let total = max(0.12, outSec)
+
+        func mapTime(_ t: Double) -> Double {
+            for m in maps where t >= m.srcStart - 0.001 && t <= m.srcEnd + 0.001 {
+                let p = (t - m.srcStart) / max(0.0001, m.srcEnd - m.srcStart)
+                return m.outStart + p * (m.outEnd - m.outStart)
+            }
+            return min(outSec, max(0, t - trimStart))
+        }
+
+        // 叠加层预渲染（文字位图）
+        struct Overlay {
+            var a: Double
+            var b: Double
+            var image: CIImage?     // 文字
+            var blur: CGRect?       // 遮挡区域（像素，左下原点）
+            var opacity: CGFloat
+        }
+        var overlays: [Overlay] = []
+        for l in layers where l.kind == .text || l.kind == .blur {
+            let a = mapTime(l.start), b = mapTime(l.end)
+            if l.kind == .blur {
+                let r = CGRect(x: l.blockRect.minX * size.width,
+                               y: l.blockRect.minY * size.height,
+                               width: l.blockRect.width * size.width,
+                               height: l.blockRect.height * size.height)
+                overlays.append(Overlay(a: a, b: b, image: nil, blur: r, opacity: l.opacity))
+            } else if let img = textImage(l, canvas: size) {
+                overlays.append(Overlay(a: a, b: b, image: img, blur: nil, opacity: 1))
+            }
+        }
+
+        // 缩放
+        let zooms = layers.filter { $0.kind == .zoom }.sorted { $0.start < $1.start }
+            .map { (a: mapTime($0.start), b: mapTime($0.end), scale: $0.scale, focus: $0.focus) }
+
+        let renderRect = CGRect(origin: .zero, size: size)
+        let vc = AVMutableVideoComposition(asset: comp, applyingCIFiltersWithHandler: { request in
+            var img = request.sourceImage.cropped(to: renderRect)
+            let t = CMTimeGetSeconds(request.compositionTime)
+
+            // 缩放（0.25s 缓动）
+            if let z = zooms.first(where: { t >= $0.a && t <= $0.b }) {
+                let fade = min(0.25, max(0.05, (z.b - z.a) / 3))
+                var k: CGFloat = 1
+                if t < z.a + fade { k = CGFloat((t - z.a) / fade) }
+                else if t > z.b - fade { k = CGFloat((z.b - t) / fade) }
+                k = max(0, min(1, k))
+                let s = 1 + (max(1, z.scale) - 1) * k
+                if s > 1.001 {
+                    let px = z.focus.x * size.width, py = z.focus.y * size.height
+                    let tx = px - px * s, ty = py - py * s
+                    let zoomed = img.transformed(by: CGAffineTransform(a: s, b: 0, c: 0, d: s, tx: tx, ty: ty))
+                    img = zoomed.cropped(to: renderRect)
+                }
+            }
+
+            // 遮挡 / 文字
+            for o in overlays where t >= o.a && t <= o.b {
+                if let r = o.blur {
+                    let blurred = img.clampedToExtent()
+                        .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 24])
+                        .cropped(to: r)
+                    img = blurred.applyingFilter("CIColorMatrix", parameters: [
+                        "inputAVector": CIVector(x: 0, y: 0, z: 0, w: o.opacity)
+                    ]).composited(over: img)
+                } else if let text = o.image {
+                    img = text.composited(over: img)
+                }
+            }
+
+            request.finish(with: img.cropped(to: renderRect), context: nil)
+        })
+        vc.renderSize = size
+        vc.frameDuration = CMTime(value: 1, timescale: 30)
+
+        return Result(composition: comp, videoComposition: vc,
+                      duration: CMTime(seconds: total, preferredTimescale: timescale), renderSize: size)
+    }
+
+    /// 把文字画成位图（2 倍分辨率，导出时缩放贴到画面上）
+    private static func textImage(_ l: VLayer, canvas: CGSize) -> CIImage? {
+        let k: CGFloat = 2
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: l.fontSize * k, weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let text = l.text.isEmpty ? "文字" : l.text
+        let bounds = (text as NSString).size(withAttributes: attrs)
+        let w = Int(ceil(bounds.width)) + 8, h = Int(ceil(bounds.height)) + 8
+        guard w > 0, h > 0,
+              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                         isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            (text as NSString).draw(at: NSPoint(x: 4, y: 4), withAttributes: attrs)
+            ctx.flushGraphics()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let cg = rep.cgImage else { return nil }
+        var img = CIImage(cgImage: cg).transformed(by: CGAffineTransform(scaleX: 1 / k, y: 1 / k))
+        let x = l.textPos.x * canvas.width - img.extent.width / 2
+        let y = l.textPos.y * canvas.height - img.extent.height / 2
+        img = img.transformed(by: CGAffineTransform(translationX: x, y: y))
+        return img
+    }
+
+    private static func insertSilently(_ body: () throws -> Void) {
+        do { try body() } catch { Log.write("合成插入片段失败：\(error.localizedDescription)") }
+    }
+}

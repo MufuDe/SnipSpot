@@ -30,6 +30,20 @@ final class VideoEditor: NSObject, NSWindowDelegate {
     private let formatPopup = NSPopUpButton(frame: .zero, pullsDown: false)
     private var timeObserver: Any?
 
+    // 图层
+    private var layers: [VLayer] = []
+    private var selectedLayer: Int?
+    private let layerOverlay = LayerOverlayView()
+    private let layerTrack = LayerTrackView(frame: .zero)
+    private let layerTitle = NSTextField(labelWithString: "图层：未选中")
+    private let layerValue = NSTextField(labelWithString: "")
+    private let layerSlider = NSSlider(value: 1.8, minValue: 1.2, maxValue: 4, target: nil, action: nil)
+    private let layerText = NSTextField(string: "文字")
+    private var layerAddButtons: [NSButton] = []
+    private let layerAddRow = NSView(frame: .zero)
+    private let deleteButton = NSButton(title: "删除该图层", target: nil, action: nil)
+    private var videoSize = CGSize(width: 16, height: 9)
+
     private var duration: Double = 0
     private var trimStart: Double = 0
     private var trimEnd: Double = 0
@@ -59,6 +73,8 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         previewView.wantsLayer = true
         previewView.layer?.backgroundColor = NSColor.black.cgColor
         content.addSubview(previewView)
+        layerOverlay.layers = []
+        previewView.addSubview(layerOverlay)
 
         // 控制条
         playButton.bezelStyle = .rounded
@@ -115,6 +131,56 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         close.tag = 103
         content.addSubview(close)
 
+        // 图层编辑
+        _ = layerAddRow
+        content.addSubview(layerAddRow)
+        for (i, kind) in VLayer.Kind.allCases.enumerated() {
+            let b = NSButton(title: "＋\(kind.title)", target: self, action: #selector(addLayerTapped(_:)))
+            b.bezelStyle = .rounded
+            b.tag = 300 + i
+            b.controlSize = .small
+            b.font = .systemFont(ofSize: 11)
+            layerAddRow.addSubview(b)
+            layerAddButtons.append(b)
+        }
+        layerTitle.font = .systemFont(ofSize: 11, weight: .medium)
+        layerTitle.textColor = .secondaryLabelColor
+        content.addSubview(layerTitle)
+
+        layerSlider.target = self
+        layerSlider.action = #selector(layerSliderChanged)
+        layerSlider.isContinuous = true
+        content.addSubview(layerSlider)
+
+        layerValue.font = .monospacedDigitSystemFont(ofSize: 11, weight: .regular)
+        layerValue.textColor = .secondaryLabelColor
+        content.addSubview(layerValue)
+
+        layerText.font = .systemFont(ofSize: 12)
+        layerText.target = self
+        layerText.action = #selector(layerTextChanged)
+        content.addSubview(layerText)
+
+        deleteButton.target = self
+        deleteButton.action = #selector(deleteLayerTapped)
+        deleteButton.bezelStyle = .rounded
+        deleteButton.controlSize = .small
+        content.addSubview(deleteButton)
+
+        layerTrack.onSelect = { [weak self] i in
+            self?.selectedLayer = i
+            self?.refreshInspector()
+        }
+        layerTrack.onChange = { [weak self] i, start, dur in
+            guard let self, i < self.layers.count else { return }
+            self.layers[i].start = start
+            self.layers[i].duration = dur
+            self.layerOverlay.layers = self.layers
+            self.layerOverlay.currentTime = CMTimeGetSeconds(self.player.currentTime())
+            self.refreshInspector()
+        }
+        content.addSubview(layerTrack)
+
         content.layoutHandler = { [weak self] in
             guard let self else { return }
             self.layout(in: content)
@@ -150,9 +216,7 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         let pad: CGFloat = 14
         let panelW: CGFloat = 300
         let previewW = W - pad * 3 - panelW
-        let previewH = max(160, H - 150)
-        previewView.frame = NSRect(x: pad, y: H - previewH - pad,
-                                   width: previewW, height: previewH)
+        _ = previewW
 
         var y = H - pad - 30
         for v in content.subviews where [101, 102, 103].contains(v.tag) {
@@ -163,9 +227,27 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         hintLabel.frame = NSRect(x: W - pad - panelW + 130, y: y + 5, width: panelW - 130, height: 18)
         infoLabel.frame = NSRect(x: W - pad - panelW, y: y - 30, width: panelW, height: 20)
 
-        playButton.frame = NSRect(x: pad, y: 84, width: 76, height: 28)
-        timeLabel.frame = NSRect(x: pad + 86, y: 90, width: 200, height: 20)
-        timeline.frame = NSRect(x: pad, y: 20, width: W - pad * 2, height: 58)
+        playButton.frame = NSRect(x: pad, y: 148, width: 76, height: 28)
+        timeLabel.frame = NSRect(x: pad + 86, y: 154, width: 260, height: 20)
+        layerTrack.frame = NSRect(x: pad, y: 78, width: W - pad * 2, height: 62)
+        timeline.frame = NSRect(x: pad, y: 20, width: W - pad * 2, height: 52)
+
+        // 右侧面板：图层区
+        let bw = (panelW - 3 * 6) / 2
+        // 信息行在 y-30，按钮区从它下面开始（5 个按钮排 3 行）
+        layerAddRow.frame = NSRect(x: W - pad - panelW, y: y - 30 - 12 - 84, width: panelW, height: 84)
+        for (i, b) in layerAddButtons.enumerated() {
+            let row = i / 2, col = i % 2
+            b.frame = NSRect(x: CGFloat(col) * (bw + 6), y: 60 - CGFloat(row) * 28, width: bw, height: 24)
+        }
+        y -= 30 + 12 + 84 + 10
+        layerTitle.frame = NSRect(x: W - pad - panelW, y: y, width: panelW, height: 18)
+        layerText.frame = NSRect(x: W - pad - panelW, y: y - 28, width: panelW, height: 24)
+        layerSlider.frame = NSRect(x: W - pad - panelW, y: y - 56, width: panelW - 54, height: 20)
+        layerValue.frame = NSRect(x: W - pad - 52, y: y - 56, width: 52, height: 18)
+        deleteButton.frame = NSRect(x: W - pad - panelW, y: y - 88, width: 100, height: 24)
+        previewView.frame = NSRect(x: pad, y: 182, width: previewW, height: max(120, H - 182 - pad))
+        layerOverlay.frame = previewView.bounds
     }
 
     // MARK: - 载入
@@ -185,7 +267,11 @@ final class VideoEditor: NSObject, NSWindowDelegate {
                 if let track = self.asset.tracks(withMediaType: .video).first {
                     let s = track.naturalSize
                     text += " · \(Int(s.width))×\(Int(s.height))"
+                    let transformed = s.applying(track.preferredTransform)
+                    self.videoSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
                 }
+                self.layerOverlay.videoSize = self.videoSize
+                self.layerTrack.duration = self.duration
                 if let attrs = try? FileManager.default.attributesOfItem(atPath: self.url.path),
                    let bytes = attrs[.size] as? Int {
                     text += "  ·  " + String(format: "%.1f MB", Double(bytes) / 1_048_576)
@@ -205,6 +291,9 @@ final class VideoEditor: NSObject, NSWindowDelegate {
             if s.isFinite {
                 self.timeline.playhead = s
                 self.timeline.needsDisplay = true
+                self.layerTrack.playhead = s
+                self.layerOverlay.currentTime = s
+                self.applyPreviewZoom(at: s)
                 self.refreshTimeLabel()
             }
         }
@@ -276,12 +365,13 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         panel.title = isGIF ? "导出 GIF" : "导出 MP4"
         panel.beginSheetModal(for: window) { [weak self] resp in
             guard resp == .OK, let dest = panel.url, let self else { return }
-            let range = CMTimeRange(start: CMTime(seconds: self.trimStart, preferredTimescale: 600),
-                                    end: CMTime(seconds: max(self.trimStart + 0.2, self.trimEnd),
-                                                preferredTimescale: 600))
             Toast.show(isGIF ? "正在导出 GIF…" : "正在导出 MP4…", duration: 1.6)
+            let composed = VEComposition.build(asset: self.asset,
+                                              trimStart: self.trimStart,
+                                              trimEnd: max(self.trimStart + 0.2, self.trimEnd),
+                                              layers: self.layers)
             if isGIF {
-                GIFExporter.export(asset: self.asset, range: range, to: dest) { err in
+                GIFExporter.export(built: composed, to: dest) { err in
                     DispatchQueue.main.async {
                         if let err {
                             self.alert("GIF 导出失败", err)
@@ -292,7 +382,7 @@ final class VideoEditor: NSObject, NSWindowDelegate {
                     }
                 }
             } else {
-                MovieExporter.export(asset: self.asset, range: range, to: dest) { err in
+                MovieExporter.export(built: composed, to: dest) { err in
                     DispatchQueue.main.async {
                         if let err {
                             self.alert("MP4 导出失败", err)
@@ -314,6 +404,119 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         a.runModal()
     }
 
+    // MARK: - 图层操作
+
+    @objc private func addLayerTapped(_ sender: NSButton) {
+        let kind = VLayer.Kind(rawValue: sender.tag - 300) ?? .zoom
+        let t = CMTimeGetSeconds(player.currentTime())
+        let start = max(trimStart, min(trimEnd - 0.4, t.isFinite ? t : trimStart))
+        let maxDur = max(0.4, trimEnd - start)
+        var l = VLayer(kind: kind, start: start, duration: min(maxDur, 2.0))
+        switch kind {
+        case .zoom: l.scale = 1.8
+        case .text: l.text = "文字"; l.fontSize = 30
+        case .blur: l.opacity = 0.78
+        case .speed: l.rate = 2.0
+        case .freeze: l.duration = min(2.0, maxDur)
+        }
+        layers.append(l)
+        selectedLayer = layers.count - 1
+        refreshLayers()
+        refreshInspector()
+    }
+
+    @objc private func layerSliderChanged() {
+        guard let i = selectedLayer, i < layers.count else { return }
+        let v = CGFloat(layerSlider.doubleValue)
+        switch layers[i].kind {
+        case .zoom: layers[i].scale = v
+        case .blur: layers[i].opacity = v
+        case .speed: layers[i].rate = v
+        case .freeze, .text: layers[i].fontSize = v
+        }
+        refreshLayers()
+        refreshInspector()
+    }
+
+    @objc private func layerTextChanged() {
+        guard let i = selectedLayer, i < layers.count, layers[i].kind == .text else { return }
+        layers[i].text = layerText.stringValue.isEmpty ? "文字" : layerText.stringValue
+        refreshLayers()
+    }
+
+    @objc private func deleteLayerTapped() {
+        guard let i = selectedLayer, i < layers.count else { return }
+        layers.remove(at: i)
+        selectedLayer = layers.isEmpty ? nil : min(i, layers.count - 1)
+        refreshLayers()
+        refreshInspector()
+    }
+
+    private func refreshLayers() {
+        layerTrack.layers = layers
+        layerTrack.selected = selectedLayer
+        layerOverlay.layers = layers
+        layerTrack.needsDisplay = true
+        applyPreviewZoom(at: CMTimeGetSeconds(player.currentTime()))
+    }
+
+    private func refreshInspector() {
+        guard let i = selectedLayer, i < layers.count else {
+            layerTitle.stringValue = "图层：未选中"
+            layerValue.stringValue = ""
+            layerText.isHidden = true
+            layerSlider.isHidden = true
+            return
+        }
+        let l = layers[i]
+        layerTitle.stringValue = "图层：\(l.kind.title)  \(fmt(l.start))→\(fmt(l.end))"
+        layerText.isHidden = l.kind != .text
+        layerText.stringValue = l.text
+        layerSlider.isHidden = (l.kind == .text)
+        if l.kind != .text {
+            switch l.kind {
+            case .zoom:
+                layerSlider.minValue = 1.2; layerSlider.maxValue = 4.0
+                layerSlider.doubleValue = Double(l.scale)
+                layerValue.stringValue = String(format: "%.1f×", l.scale)
+            case .blur:
+                layerSlider.minValue = 0.2; layerSlider.maxValue = 1.0
+                layerSlider.doubleValue = Double(l.opacity)
+                layerValue.stringValue = String(format: "%d%%", Int(l.opacity * 100))
+            case .speed:
+                layerSlider.minValue = 0.25; layerSlider.maxValue = 4.0
+                layerSlider.doubleValue = Double(l.rate)
+                layerValue.stringValue = String(format: "%.2f×", l.rate)
+            case .freeze:
+                layerSlider.minValue = 0.3; layerSlider.maxValue = 5.0
+                layerSlider.doubleValue = Double(l.fontSize)
+                layerValue.stringValue = String(format: "%.1fs", l.fontSize)
+            case .text:
+                break
+            }
+        } else {
+            layerValue.stringValue = String(format: "%.0f pt", l.fontSize)
+        }
+    }
+
+    /// 预览：当前时间有缩放图层就放大预览层（细节靠导出烧进画面）
+    private func applyPreviewZoom(at t: Double) {
+        var scale: CGFloat = 1
+        var focus = CGPoint(x: 0.5, y: 0.5)
+        for l in layers where l.kind == .zoom && t >= l.start && t <= l.end {
+            // 0.3s 缓动进出
+            let fade = 0.3
+            var k: CGFloat = 1
+            if t < l.start + fade { k = CGFloat((t - l.start) / fade) }
+            else if t > l.end - fade { k = CGFloat((l.end - t) / fade) }
+            k = max(0, min(1, k))
+            scale = 1 + (l.scale - 1) * k
+            focus = l.focus
+            break
+        }
+        previewView.setZoom(scale: scale, focus: focus)
+    }
+
     // MARK: - 调试
 
     func debugSetTrim(_ a: Double, _ b: Double) {
@@ -325,19 +528,37 @@ final class VideoEditor: NSObject, NSWindowDelegate {
     }
 
     func debugExportMP4(_ dest: URL, done: @escaping (String?) -> Void) {
-        let range = CMTimeRange(start: CMTime(seconds: trimStart, preferredTimescale: 600),
-                                end: CMTime(seconds: max(trimStart + 0.2, trimEnd), preferredTimescale: 600))
-        MovieExporter.export(asset: asset, range: range, to: dest) { err in
+        let built = VEComposition.build(asset: asset, trimStart: trimStart,
+                                        trimEnd: max(trimStart + 0.2, trimEnd), layers: layers)
+        MovieExporter.export(built: built, to: dest) { err in
             DispatchQueue.main.async { done(err) }
         }
     }
 
     func debugExportGIF(_ dest: URL, done: @escaping (String?) -> Void) {
-        let range = CMTimeRange(start: CMTime(seconds: trimStart, preferredTimescale: 600),
-                                end: CMTime(seconds: max(trimStart + 0.2, trimEnd), preferredTimescale: 600))
-        GIFExporter.export(asset: asset, range: range, to: dest) { err in
+        let built = VEComposition.build(asset: asset, trimStart: trimStart,
+                                        trimEnd: max(trimStart + 0.2, trimEnd), layers: layers)
+        GIFExporter.export(built: built, to: dest) { err in
             DispatchQueue.main.async { done(err) }
         }
+    }
+
+    /// 调试：批量加图层（供 --test-editor 用）
+    func debugAddLayers(_ specs: [(VLayer.Kind, Double, Double)]) {
+        for (kind, start, dur) in specs {
+            var l = VLayer(kind: kind, start: start, duration: dur)
+            switch kind {
+            case .zoom: l.scale = 2.0
+            case .text: l.text = "SnipSpot"
+            case .blur: l.opacity = 0.8
+            case .speed: l.rate = 2.0
+            case .freeze: break
+            }
+            layers.append(l)
+        }
+        selectedLayer = layers.isEmpty ? nil : 0
+        refreshLayers()
+        refreshInspector()
     }
 
     func windowWillClose(_ notification: Notification) {
@@ -382,13 +603,35 @@ final class PreviewLayerView: NSView {
         }
     }
     private let playerLayer = AVPlayerLayer()
+    private var zoomScale: CGFloat = 1
+    private var zoomFocus = CGPoint(x: 0.5, y: 0.5)
 
     override func makeBackingLayer() -> CALayer { CALayer() }
 
     override func layout() {
         super.layout()
-        playerLayer.frame = bounds
+        layoutPlayer()
+    }
+
+    func setZoom(scale: CGFloat, focus: CGPoint) {
+        if abs(scale - zoomScale) < 0.001, focus == zoomFocus { return }
+        zoomScale = max(0.2, scale)
+        zoomFocus = focus
+        layoutPlayer()
+    }
+
+    private func layoutPlayer() {
+        let b = bounds
+        guard b.width > 1, b.height > 1 else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
         playerLayer.videoGravity = .resizeAspect
+        playerLayer.bounds = CGRect(origin: .zero, size: b.size)
+        let fx = min(1, max(0, zoomFocus.x)), fy = min(1, max(0, zoomFocus.y))
+        playerLayer.anchorPoint = CGPoint(x: fx, y: 1 - fy)
+        playerLayer.position = CGPoint(x: b.width * fx, y: b.height * (1 - fy))
+        playerLayer.transform = CATransform3DMakeScale(zoomScale, zoomScale, 1)
+        CATransaction.commit()
     }
 
     override init(frame frameRect: NSRect) {
@@ -533,6 +776,7 @@ final class TimelineView: NSView {
 // MARK: - 导出
 
 enum MovieExporter {
+    /// 无图层时走原来的直通导出
     static func export(asset: AVAsset, range: CMTimeRange, to url: URL,
                        completion: @escaping (String?) -> Void) {
         try? FileManager.default.removeItem(at: url)
@@ -552,9 +796,82 @@ enum MovieExporter {
             }
         }
     }
+
+    /// 带图层：走合成 + 视频合成
+    static func export(built: VEComposition.Result?, to url: URL,
+                       completion: @escaping (String?) -> Void) {
+        guard let built else {
+            completion("素材读不出来，无法合成")
+            return
+        }
+        try? FileManager.default.removeItem(at: url)
+        guard let session = AVAssetExportSession(asset: built.composition,
+                                                 presetName: AVAssetExportPresetHighestQuality) else {
+            completion("系统没有可用的导出器")
+            return
+        }
+        session.outputURL = url
+        session.outputFileType = .mp4
+        session.videoComposition = built.videoComposition
+        session.timeRange = CMTimeRange(start: .zero, duration: built.duration)
+        session.exportAsynchronously {
+            switch session.status {
+            case .completed:
+                completion(nil)
+            default:
+                completion(session.error?.localizedDescription ?? "未知错误")
+            }
+        }
+    }
 }
 
 enum GIFExporter {
+    static func export(built: VEComposition.Result?, to url: URL,
+                       completion: @escaping (String?) -> Void) {
+        guard let built else {
+            completion("素材读不出来，无法合成")
+            return
+        }
+        DispatchQueue.global(qos: .userInitiated).async {
+            let gen = AVAssetImageGenerator(asset: built.composition)
+            gen.videoComposition = built.videoComposition
+            gen.appliesPreferredTrackTransform = true
+            gen.requestedTimeToleranceBefore = .zero
+            gen.requestedTimeToleranceAfter = .zero
+            gen.maximumSize = CGSize(width: 720, height: 720)
+
+            try? FileManager.default.removeItem(at: url)
+            guard let dest = CGImageDestinationCreateWithURL(url as CFURL,
+                                                             UTType.gif.identifier as CFString,
+                                                             0, nil) else {
+                completion("建不了 GIF 文件")
+                return
+            }
+            let fps: Double = 12
+            let total = max(0.2, CMTimeGetSeconds(built.duration))
+            let frames = max(1, Int(total * fps))
+            CGImageDestinationSetProperties(dest, [
+                kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]
+            ] as CFDictionary)
+            let frameProps = [
+                kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFDelayTime: 1.0 / fps]
+            ] as CFDictionary
+            var added = 0
+            for i in 0..<frames {
+                let t = CMTime(seconds: Double(i) / fps, preferredTimescale: 600)
+                if let cg = try? gen.copyCGImage(at: t, actualTime: nil) {
+                    CGImageDestinationAddImage(dest, cg, frameProps)
+                    added += 1
+                }
+            }
+            guard added > 0 else {
+                completion("这一段的画面没取到")
+                return
+            }
+            completion(CGImageDestinationFinalize(dest) ? nil : "GIF 写入失败")
+        }
+    }
+
     static func export(asset: AVAsset, range: CMTimeRange, to url: URL,
                        completion: @escaping (String?) -> Void) {
         DispatchQueue.global(qos: .userInitiated).async {

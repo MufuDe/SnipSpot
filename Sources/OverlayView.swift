@@ -56,10 +56,49 @@ final class OverlayView: NSView {
     private var ratioName = "自由格式"
     private var sizeEditor: NSTextField?
 
+    // 滚动捕获结果：整张长图缩放到屏幕上做编辑
+    private var imageSource: NSImage?
+    private var imageCG: CGImage?
+    private var imageRect: NSRect = .zero
+    private var imageScale: CGFloat = 1
+    private var imagePixelated: NSImage?
+    private var panFrom: (mouse: NSPoint, rect: NSRect)?
+
     /// 当前编辑对象的“像素 / point”比例
-    private var pxScale: CGFloat { editTarget != nil ? pinPixelScale : shot.scale }
-    private var mosaicSource: NSImage { pinPixelated ?? shot.pixelated }
-    private var sourceFrame: NSRect { editTarget != nil ? pinRect : bounds }
+    private var pxScale: CGFloat {
+        if imageSource != nil { return imageScale }
+        return editTarget != nil ? pinPixelScale : shot.scale
+    }
+    private var mosaicSource: NSImage {
+        if imageSource != nil { return imagePixelated ?? shot.pixelated }
+        return pinPixelated ?? shot.pixelated
+    }
+    private var sourceFrame: NSRect {
+        if imageSource != nil { return imageRect }
+        return editTarget != nil ? pinRect : bounds
+    }
+
+    /// 打开一张比屏幕长的图（滚动捕获结果）来编辑：等比缩放到屏幕中央
+    func configureForImage(_ img: NSImage) {
+        imageSource = img
+        guard let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        imageCG = cg
+        let maxW = bounds.width * 0.9
+        let maxH = bounds.height * 0.86
+        let k = min(maxW / max(1, img.size.width), maxH / max(1, img.size.height), 1)
+        let w = max(120, img.size.width * k)
+        let h = max(80, img.size.height * k)
+        imageRect = NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2,
+                           width: w, height: h)
+        imageScale = CGFloat(cg.width) / w
+        imagePixelated = ScreenCapturer.pixelated(cg: cg, scale: imageScale)
+        selRect = imageRect
+        dragPoint = NSPoint(x: imageRect.midX, y: imageRect.midY)
+        mode = .editing
+        layoutToolbar()
+        window?.makeFirstResponder(self)
+        needsDisplay = true
+    }
 
     func configureForPin(_ pin: PinWindow, rect: NSRect) {
         editTarget = pin
@@ -77,7 +116,12 @@ final class OverlayView: NSView {
     }
 
     private var hintText: String {
-        autoCopyOnRelease
+        if scrollOnRelease {
+            return selRect.width > 3
+                ? "回车开始滚动捕获  ·  双击全屏  ·  Esc 退出"
+                : "拖动框选要滚动截取的区域  ·  Esc 退出"
+        }
+        return autoCopyOnRelease
             ? "松开鼠标即复制到剪贴板  ·  双击全屏  ·  Esc 退出"
             : "拖动框选  ·  双击全屏  ·  Esc 退出"
     }
@@ -152,6 +196,10 @@ final class OverlayView: NSView {
 
         if mode == .editing {
             if sizeEditor != nil { commitSizeEdit() }
+            if imageSource != nil, event.modifierFlags.contains(.shift) {
+                panFrom = (p, imageRect)
+                return
+            }
             let (chip, ratioButton) = sizeChipFrames(for: selRect)
             if ratioButton.contains(p) {
                 showRatioMenu(from: ratioButton)
@@ -191,6 +239,11 @@ final class OverlayView: NSView {
         }
 
         if event.clickCount == 2 {
+            if scrollOnRelease, selRect.width > 3, selRect.contains(p) {
+                controller.startScroll(viewRect: selRect, screen: shot.screen)
+                controller.cancel()
+                return
+            }
             selRect = bounds
             dragPoint = p
             if scrollOnRelease {
@@ -211,6 +264,15 @@ final class OverlayView: NSView {
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         dragPoint = p
+        if let start = panFrom {
+            let target = NSRect(x: start.rect.minX + (p.x - start.mouse.x),
+                                y: start.rect.minY + (p.y - start.mouse.y),
+                                width: start.rect.width, height: start.rect.height)
+            translateContent(dx: target.minX - imageRect.minX, dy: target.minY - imageRect.minY)
+            imageRect = target
+            needsDisplay = true
+            return
+        }
         if mode == .selecting, let s = startPoint {
             selRect = AnnotationRenderer.normalized(s, p)
             needsDisplay = true
@@ -226,6 +288,7 @@ final class OverlayView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if panFrom != nil { panFrom = nil; needsDisplay = true; return }
 
         if mode == .editing {
             if let index = hoveredItem {
@@ -262,9 +325,8 @@ final class OverlayView: NSView {
         }
 
         if selRect.width > 3, selRect.height > 3, scrollOnRelease {
-            let r = selRect
-            controller.startScroll(viewRect: r, screen: shot.screen)
-            controller.cancel()
+            // 停在“已选好区域”的状态：周围保持压暗遮罩，等用户按回车/双击开始
+            needsDisplay = true
             return
         }
 
@@ -292,6 +354,7 @@ final class OverlayView: NSView {
 
     /// 记下这次的选区，供“捕获上次区域”复用
     private func rememberRegion() {
+        guard imageSource == nil else { return }
         let r = selRect.intersection(bounds)
         guard r.width > 4, r.height > 4 else { return }
         let f = shot.screen.frame
@@ -331,6 +394,11 @@ final class OverlayView: NSView {
         }
         if mode == .selecting {
             if event.keyCode == 36 || event.keyCode == 76 { // Enter
+                if scrollOnRelease, selRect.width > 3 {
+                    controller.startScroll(viewRect: selRect, screen: shot.screen)
+                    controller.cancel()
+                    return true
+                }
                 selRect = bounds
                 enterEditing()
                 return true
@@ -470,6 +538,15 @@ final class OverlayView: NSView {
 
     // MARK: - 导出
 
+    /// 调试：模拟“框选完但还没开始滚动捕获”的状态
+    func debugScrollSelect(_ r: NSRect) {
+        selRect = r
+        dragPoint = NSPoint(x: r.midX, y: r.midY)
+        startPoint = nil
+        mode = .selecting
+        needsDisplay = true
+    }
+
     func debugSelect(_ r: NSRect) {
         selRect = r
         mode = .editing
@@ -500,6 +577,7 @@ final class OverlayView: NSView {
     }
 
     func renderResult() -> NSImage? {
+        if imageSource != nil { return renderImageResult() }
         if editTarget != nil { return renderPinResult() }
         finishTextInput(commit: true)
         let r = selRect.intersection(bounds)
@@ -593,6 +671,10 @@ final class OverlayView: NSView {
 
     override func draw(_ dirtyRect: NSRect) {
         guard let ctx = NSGraphicsContext.current else { return }
+        if let src = imageSource {
+            drawImageEditor(src)
+            return
+        }
         ctx.imageInterpolation = .high
         ImageDraw.upright(shot.cg, in: bounds)
         // 编辑贴图时用贴图自己的画面盖住那一块，保证预览与真实贴图完全一致
@@ -631,6 +713,78 @@ final class OverlayView: NSView {
             drawHint()
         }
         drawMagnifier()
+    }
+
+    private func drawImageEditor(_ img: NSImage) {
+        NSColor.black.withAlphaComponent(0.62).setFill()
+        bounds.fill()
+        if let imageCG { ImageDraw.upright(imageCG, in: imageRect) }
+
+        if mode == .editing {
+            let ctx = NSGraphicsContext.current
+            ctx?.saveGraphicsState()
+            NSBezierPath(rect: selRect).addClip()
+            AnnotationRenderer.draw(annotations, mosaicSource: mosaicSource, imageFrame: imageRect)
+            if let d = drafting {
+                AnnotationRenderer.draw([d], mosaicSource: mosaicSource, imageFrame: imageRect)
+            }
+            ctx?.restoreGraphicsState()
+            drawSelectionFrame()
+            drawToolbar()
+        } else {
+            drawSelectionFrame()
+            drawHint()
+        }
+    }
+
+    override func scrollWheel(with event: NSEvent) {
+        guard imageSource != nil, mode == .editing else {
+            super.scrollWheel(with: event)
+            return
+        }
+        let factor = 1 + event.scrollingDeltaY * 0.02
+        zoomImage(by: factor, around: convert(event.locationInWindow, from: nil))
+    }
+
+    private func zoomImage(by factor: CGFloat, around p: NSPoint) {
+        let old = imageRect
+        guard old.width > 1 else { return }
+        var w = old.width * factor
+        w = min(bounds.width * 3, max(60, w))
+        let k = w / old.width
+        let h = old.height * k
+        let origin = NSPoint(x: p.x - (p.x - old.minX) * k, y: p.y - (p.y - old.minY) * k)
+        imageRect = NSRect(x: origin.x, y: origin.y, width: w, height: h)
+        imageScale = (imageCG.map { CGFloat($0.width) } ?? w) / w
+        scaleContent(by: k, pivot: p)
+        needsDisplay = true
+    }
+
+    private func scaleContent(by k: CGFloat, pivot p: NSPoint) {
+        func tp(_ q: NSPoint) -> NSPoint {
+            NSPoint(x: p.x + (q.x - p.x) * k, y: p.y + (q.y - p.y) * k)
+        }
+        selRect = NSRect(x: tp(selRect.origin).x, y: tp(selRect.origin).y,
+                         width: selRect.width * k, height: selRect.height * k)
+        for i in annotations.indices {
+            annotations[i].start = tp(annotations[i].start)
+            annotations[i].end = tp(annotations[i].end)
+            annotations[i].points = annotations[i].points.map(tp)
+        }
+        layoutToolbar()
+    }
+
+    private func translateContent(dx: CGFloat, dy: CGFloat) {
+        selRect.origin.x += dx
+        selRect.origin.y += dy
+        for i in annotations.indices {
+            annotations[i].start.x += dx
+            annotations[i].start.y += dy
+            annotations[i].end.x += dx
+            annotations[i].end.y += dy
+            annotations[i].points = annotations[i].points.map { NSPoint(x: $0.x + dx, y: $0.y + dy) }
+        }
+        layoutToolbar()
     }
 
     private func drawSelectionFrame() {
@@ -755,8 +909,11 @@ final class OverlayView: NSView {
         let anchor = selRect.origin
         var w = selRect.width
         var h = w / ratio
-        // 编辑贴图时，比例不能超出贴图本身的范围
-        let limit = editTarget != nil ? pinRect : bounds
+        // 编辑贴图 / 长图时，比例不能超出画面本身的范围
+        let limit: NSRect
+        if imageSource != nil { limit = imageRect }
+        else if editTarget != nil { limit = pinRect }
+        else { limit = bounds }
         let maxW = limit.maxX - anchor.x
         let maxH = limit.maxY - anchor.y
         if h > maxH { h = maxH; w = h * ratio }
@@ -798,6 +955,38 @@ final class OverlayView: NSView {
         selRect = NSRect(x: origin.x, y: origin.y, width: max(10, w), height: max(10, h))
         layoutToolbar()
         needsDisplay = true
+    }
+
+    /// 长图编辑的导出：从原图裁出选区，再叠标注
+    private func renderImageResult() -> NSImage? {
+        finishTextInput(commit: true)
+        guard let cg = imageCG else { return nil }
+        let r = selRect.intersection(bounds).intersection(imageRect)
+        guard r.width > 2, r.height > 2 else { return nil }
+        let k = imageScale
+        let pw = max(1, Int((r.width * k).rounded()))
+        let ph = max(1, Int((r.height * k).rounded()))
+        let crop = CGRect(x: ((r.minX - imageRect.minX) * k).rounded(),
+                          y: ((r.minY - imageRect.minY) * k).rounded(),
+                          width: CGFloat(pw), height: CGFloat(ph))
+        guard let sub = cg.cropping(to: crop) else { return nil }
+        guard let ctx = CGContext(data: nil, width: pw, height: ph,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        let ns = NSGraphicsContext(cgContext: ctx, flipped: true)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ns
+        ctx.scaleBy(x: CGFloat(pw) / r.width, y: CGFloat(ph) / r.height)
+        ctx.translateBy(x: 0, y: r.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.translateBy(x: -r.minX, y: -r.minY)
+        ImageDraw.upright(sub, in: r)
+        AnnotationRenderer.draw(annotations, mosaicSource: mosaicSource, imageFrame: imageRect)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let out = ctx.makeImage() else { return nil }
+        return NSImage(cgImage: out, size: NSSize(width: r.width, height: r.height))
     }
 
     /// 编辑贴图时的导出：从贴图原图里裁出选区，再叠标注

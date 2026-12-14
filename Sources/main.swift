@@ -154,6 +154,136 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-scrollauto"),
+           i + 4 < CommandLine.arguments.count,
+           let x = Double(CommandLine.arguments[i + 1]),
+           let y = Double(CommandLine.arguments[i + 2]),
+           let w = Double(CommandLine.arguments[i + 3]),
+           let h = Double(CommandLine.arguments[i + 4]) {
+            let rect = NSRect(x: x, y: y, width: w, height: h)
+            let session = ScrollSession(screen: NSScreen.main!, rect: rect)
+            session.onImage = { img, _ in
+                if let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    print("自动滚动拼接结果=\(cg.width)x\(cg.height) px（选区高 \(Int(h * 2)) px）")
+                    let rep = NSBitmapImageRep(cgImage: cg)
+                    if let d = rep.representation(using: .png, properties: [:]) {
+                        try? d.write(to: URL(fileURLWithPath: "/tmp/scrollauto.png"))
+                    }
+                }
+                NSApp.terminate(nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { session.start() }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+                print("超时未完成，手动结束"); session.finish()
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-scrollreal") {
+            // 真机集成测试：自己开一个可滚动的长文档窗口，自己滚动，验证抓帧+拼接
+            let win = NSWindow(contentRect: NSRect(x: 200, y: 260, width: 700, height: 520),
+                               styleMask: .borderless, backing: .buffered, defer: false)
+            win.isReleasedWhenClosed = false
+            win.backgroundColor = .white
+            let scroll = NSScrollView(frame: NSRect(x: 0, y: 0, width: 700, height: 520))
+            scroll.hasVerticalScroller = true
+            scroll.drawsBackground = true
+            scroll.backgroundColor = .white
+            let tv = NSTextView(frame: NSRect(x: 0, y: 0, width: 700, height: 520))
+            var seed: UInt32 = 20251214
+            func rnd() -> UInt32 { seed = seed &* 1103515245 &+ 12345; return seed >> 16 }
+            let pool = ["屏幕", "抓帧", "拼接", "位移", "滚动", "选区", "遮罩", "标注", "贴图",
+                        "历史", "快捷键", "权限", "渲染", "像素", "比例", "图层"]
+            let big = NSMutableAttributedString()
+            for i in 1...260 {
+                var line = String(format: "%03d  ", i)
+                for _ in 0..<14 { line += pool[Int(rnd()) % pool.count] + " " }
+                big.append(NSAttributedString(string: line + "\n", attributes: [
+                    .font: NSFont.systemFont(ofSize: 15),
+                    .foregroundColor: NSColor.black]))
+            }
+            tv.textStorage?.setAttributedString(big)
+            tv.isEditable = false
+            scroll.documentView = tv
+            win.contentView = scroll
+            win.level = .floating
+            win.orderFrontRegardless()
+            let f = win.frame
+            let viewRect = NSRect(x: f.minX, y: NSScreen.main!.frame.height - f.maxY,
+                                  width: f.width, height: f.height)
+            let session = ScrollSession(screen: NSScreen.main!, rect: viewRect)
+            let docH = tv.frame.height
+            var offset: CGFloat = 0
+            session.onImage = { img, _ in
+                if let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    print("真机滚动拼接=\(cg.width)x\(cg.height) px，窗口高 \(Int(viewRect.height * 2)) px，文档高 \(Int(docH * 2)) px")
+                    let rep = NSBitmapImageRep(cgImage: cg)
+                    if let d = rep.representation(using: .png, properties: [:]) {
+                        try? d.write(to: URL(fileURLWithPath: "/tmp/scrollreal.png"))
+                    }
+                }
+                win.close()
+                NSApp.terminate(nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { session.start() }
+            // 每 0.75s 往下滚 120pt，滚到底为止
+            let t = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { _ in
+                offset = min(offset + 120, max(0, docH - 520))
+                scroll.contentView.scroll(to: NSPoint(x: 0, y: offset))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                if ProcessInfo.processInfo.environment["SNIPSPOT_TRACE"] != nil {
+                    NSLog("scroll offset=%\(offset) docH=\(docH) clip=\(scroll.contentView.bounds.origin.y)")
+                }
+            }
+            RunLoop.main.add(t, forMode: .common)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 55) { t.invalidate(); session.finish() }
+            return
+        }
+        if CommandLine.arguments.contains("--test-scrollselect") {
+            CaptureController.shared.start(mode: .scroll)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                for w in NSApp.windows {
+                    guard let v = w.contentView as? OverlayView else { continue }
+                    v.debugScrollSelect(NSRect(x: 400, y: 260, width: 600, height: 400))
+                    print("滚动框选完成：选区=\(v.selRect) 模式=\(v.mode) 遮罩提示应可见")
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { NSApp.terminate(nil) }
+            return
+        }
+        if CommandLine.arguments.contains("--test-imageeditor") {
+            let w = 900, h = 2600
+            let img = NSImage(size: NSSize(width: CGFloat(w) / 2, height: CGFloat(h) / 2))
+            img.lockFocus()
+            let g = NSGradient(colors: [NSColor(srgbRed: 0.98, green: 0.97, blue: 0.94, alpha: 1),
+                                        NSColor(srgbRed: 0.9, green: 0.94, blue: 0.99, alpha: 1)])!
+            g.draw(in: NSRect(x: 0, y: 0, width: CGFloat(w) / 2, height: CGFloat(h) / 2), angle: -90)
+            for i in 0..<26 {
+                ("第 \(i + 1) 行：滚动捕获拼接测试 ABC 0123456789" as NSString).draw(
+                    at: NSPoint(x: 20, y: CGFloat(h) / 2 - 40 - CGFloat(i) * 48),
+                    withAttributes: [.font: NSFont.systemFont(ofSize: 22),
+                                     .foregroundColor: NSColor.black.withAlphaComponent(0.8)])
+            }
+            img.unlockFocus()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                CaptureController.shared.editImage(img, on: NSScreen.main!)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                guard let v = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first else {
+                    print("编辑器没打开"); NSApp.terminate(nil); return
+                }
+                print("长图编辑器：选区=\(v.selRect) 像素=\(v.debugPixelText)")
+                if let out = v.renderResult(),
+                   let cg = out.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    print("整图导出=\(cg.width)x\(cg.height)（原图应 900x2600）")
+                    let rep = NSBitmapImageRep(cgImage: cg)
+                    if let d = rep.representation(using: .png, properties: [:]) {
+                        try? d.write(to: URL(fileURLWithPath: "/tmp/scroll-editor.png"))
+                    }
+                }
+                NSApp.terminate(nil)
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-scrollfix") {
             let w = 300, h = 500
             var rows = [[UInt8]]()
@@ -174,6 +304,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             print("合成的滚动位移应为 37，检测结果=\(String(describing: d))")
             let same = ScrollSession.estimateShift(prev: prev, cur: prev, width: w, height: h)
             print("两帧完全一样时结果=\(String(describing: same))（应为 nil）")
+            // 真实场景：白底黑字的文档页，大片留白 + 少量文字行
+            let tw = 600, th = 700
+            var doc = [UInt8](repeating: 255, count: tw * th * 2)
+            for line in stride(from: 0, to: th * 2, by: 24) {
+                guard line + 12 < th * 2 else { break }
+                for y in line..<(line + 12) {
+                    for x in 60..<(tw - 60) where (x + y) % 11 < 7 {
+                        doc[y * tw + x] = UInt8(40 + (x * 7 + y * 3) % 90)
+                    }
+                }
+            }
+            for expect in [23, 61, 300, 640] {
+                let p2 = Array(doc[0..<(tw * th)])
+                let c2 = Array(doc[(expect * tw)..<((expect + th) * tw)])
+                let got = ScrollSession.estimateShift(prev: p2, cur: c2, width: tw, height: th)
+                print("白底文档页位移应为 \(expect)，检测结果=\(String(describing: got))")
+            }
             NSApp.terminate(nil)
             return
         }
@@ -397,6 +544,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addItem(menu, "捕获上次区域", "lastregion", #selector(captureLast),
                 fn: keyEquivalent(UInt32(NSF1FunctionKey), .option))
         addItem(menu, "滚动捕获…", "scroll", #selector(scrollCapture))
+        addItem(menu, ScrollSession.accessibilityGranted
+                    ? "辅助功能权限：已开启（自动滚动可用）"
+                    : "开启辅助功能权限（自动滚动需要）…",
+                "scrollax", #selector(openAccessibility))
 
         let delayItem = NSMenuItem(title: "延时捕获", action: nil, keyEquivalent: "")
         delayMenu = NSMenu()
@@ -557,6 +708,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func captureLast() {
         Log.write("动作：捕获上次区域")
         CaptureController.shared.captureLastRegion()
+    }
+
+    @objc private func openAccessibility() {
+        Log.write("动作：辅助功能权限")
+        if ScrollSession.requestAccessibility() {
+            Toast.show("辅助功能权限已开启，滚动捕获可自动滚屏")
+        } else {
+            ScrollSession.openAccessibilitySettings()
+            Toast.show("在“隐私与安全性 → 辅助功能”里勾选 SnipSpot")
+        }
     }
 
     @objc private func scrollCapture() {

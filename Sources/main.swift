@@ -12,6 +12,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     static var strong: AppDelegate?
 
+    static func shot(_ path: String) {
+        let p = Process()
+        p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+        p.arguments = ["-x", path]
+        try? p.run(); p.waitUntilExit()
+    }
+
+    /// 菜单栏图标：与 App 图标同一母题（四个裁剪角 + 图钉），template 自动适配深浅色
+    static func statusIcon() -> NSImage {
+        let size = NSSize(width: 18, height: 18)
+        let img = NSImage(size: size, flipped: false) { _ in
+            NSColor.black.setStroke()
+            NSColor.black.setFill()
+            let path = NSBezierPath()
+            path.lineWidth = 1.5
+            path.lineCapStyle = .round
+            path.lineJoinStyle = .round
+            let l: CGFloat = 2.4, r: CGFloat = 15.6, t: CGFloat = 2.4, b: CGFloat = 15.6
+            let arm: CGFloat = 4.0
+            // 左上
+            path.move(to: NSPoint(x: l, y: t + arm)); path.line(to: NSPoint(x: l, y: t)); path.line(to: NSPoint(x: l + arm, y: t))
+            // 右上
+            path.move(to: NSPoint(x: r - arm, y: t)); path.line(to: NSPoint(x: r, y: t)); path.line(to: NSPoint(x: r, y: t + arm))
+            // 左下
+            path.move(to: NSPoint(x: l, y: b - arm)); path.line(to: NSPoint(x: l, y: b)); path.line(to: NSPoint(x: l + arm, y: b))
+            path.stroke()
+            // 右下：图钉（头 + 针），替代第四个角
+            let hx: CGFloat = 12.6, hy: CGFloat = 12.0
+            let head = NSBezierPath(ovalIn: NSRect(x: hx - 1.9, y: hy - 1.9, width: 3.8, height: 3.8))
+            head.fill()
+            let needle = NSBezierPath()
+            needle.lineWidth = 1.3
+            needle.lineCapStyle = .round
+            needle.move(to: NSPoint(x: hx - 0.6, y: hy - 0.6))
+            needle.line(to: NSPoint(x: 9.2, y: 9.2))
+            needle.stroke()
+            return true
+        }
+        img.isTemplate = true
+        return img
+    }
+
     private var statusItem: NSStatusItem!
     private var hotKeysEnabled = true
     private var menuRefs: [String: NSMenuItem] = [:]
@@ -24,7 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         ProcessInfo.processInfo.disableSuddenTermination()
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         if let button = statusItem.button {
-            button.image = NSImage(systemSymbolName: "crop", accessibilityDescription: "SnipSpot")
+            button.image = AppDelegate.statusIcon()
             button.toolTip = "SnipSpot for macOS（F1 截屏 · F3 贴图）"
         }
         AppDelegate.strong = self
@@ -422,6 +464,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             NSApp.terminate(nil)
                         }
                     }
+                }
+            }
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-editor-layers") {
+            let path = CommandLine.arguments[safe: i + 1] ?? "/tmp/ed_test.mp4"
+            let url = URL(fileURLWithPath: path)
+            VideoEditor.open(url)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+                guard let ed = VideoEditor.debugFirst else { print("没有编辑器实例"); NSApp.terminate(nil); return }
+                ed.debugSetTrim(0.3, 3.0)
+                ed.debugAddLayers([(.zoom, 0.6, 1.4), (.text, 0.4, 2.0), (.blur, 1.8, 1.0)])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    let p2 = Process()
+                    p2.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                    p2.arguments = ["-x", "/tmp/ed_layers.png"]
+                    try? p2.run(); p2.waitUntilExit()
+                    ed.debugExportMP4(URL(fileURLWithPath: "/tmp/ed_layers.mp4")) { err in
+                        print("图层 MP4：\(err ?? "成功")")
+                        ed.debugExportGIF(URL(fileURLWithPath: "/tmp/ed_layers.gif")) { err2 in
+                            print("图层 GIF：\(err2 ?? "成功")")
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-editor-speed") {
+            let path = CommandLine.arguments[safe: i + 1] ?? "/tmp/ed_test.mp4"
+            VideoEditor.open(URL(fileURLWithPath: path))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                guard let ed = VideoEditor.debugFirst else { NSApp.terminate(nil); return }
+                ed.debugSetTrim(0.0, 3.0)
+                ed.debugAddLayers([(.speed, 1.0, 1.0), (.freeze, 2.2, 1.5)])
+                ed.debugExportMP4(URL(fileURLWithPath: "/tmp/ed_speed.mp4")) { err in
+                    print("速度/冻结 MP4：\(err ?? "成功")")
+                    NSApp.terminate(nil)
                 }
             }
             return
@@ -1019,6 +1099,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             CaptureController.shared.selfTest()
         } else if CommandLine.arguments.contains("--demo") {
             CaptureController.shared.startDemo(editMode: false)
+        } else if CommandLine.arguments.contains("--test-movehandle") {
+            CaptureController.shared.startDemo(editMode: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.6) {
+                guard let ov = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first else {
+                    print("没有覆盖层"); NSApp.terminate(nil); return
+                }
+                print("起始选区=\(ov.debugSelRect) 抓手=\(ov.debugPillRect)")
+                let pill = ov.debugPillRect
+                ov.debugSyntheticDrag(from: NSPoint(x: pill.midX, y: pill.midY),
+                                      to: NSPoint(x: pill.midX - 120, y: pill.midY + 70))
+                print("拖动后选区=\(ov.debugSelRect)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    Self.shot("/tmp/mv_after.png")
+                    // 右下角把手拉伸
+                    let r = ov.debugSelRect
+                    ov.debugSyntheticDrag(from: NSPoint(x: r.maxX, y: r.maxY),
+                                          to: NSPoint(x: r.maxX - 80, y: r.maxY - 60))
+                    print("拉伸后选区=\(ov.debugSelRect)")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        Self.shot("/tmp/rs_after.png")
+                        ov.debugPressSpace()
+                        print("空格后 toolbarHidden=\(ov.debugToolbarHidden)")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            Self.shot("/tmp/sp_hidden.png")
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+            return
         } else if CommandLine.arguments.contains("--demo-edit") {
             CaptureController.shared.startDemo(editMode: true)
         }

@@ -7,16 +7,15 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     let image: NSImage
     let groupIndex: Int
 
-    init(image: NSImage, origin: NSPoint, group: Int) {
+    init(image: NSImage, origin: NSPoint, group: Int, screen: NSScreen? = nil) {
         self.image = image
         self.groupIndex = group
         var size = image.size
         if size.width < 10 || size.height < 10 { size = NSSize(width: 10, height: 10) }
-        // 太大就缩到屏幕的 90%
-        if let screen = NSScreen.main {
-            let maxW = screen.visibleFrame.width * 0.9
-            let maxH = screen.visibleFrame.height * 0.9
-            let k = min(1, min(maxW / size.width, maxH / size.height))
+        // 只在比整块屏幕还大（比如多屏拼图）时才等比缩小，保证贴图与原区域一样大、位置一致
+        let host = screen ?? NSScreen.screens.first { $0.frame.contains(origin) } ?? NSScreen.main
+        if let host {
+            let k = min(1, min(host.frame.width / size.width, host.frame.height / size.height))
             if k < 1 { size = NSSize(width: size.width * k, height: size.height * k) }
         }
         super.init(contentRect: NSRect(origin: origin, size: size),
@@ -92,6 +91,15 @@ final class PinView: NSView {
         w.contentView?.frame = NSRect(origin: .zero, size: frame.size)
     }
 
+    override func mouseDown(with event: NSEvent) {
+        // 双击关闭贴图
+        if event.clickCount >= 2 {
+            window?.close()
+            return
+        }
+        window?.performDrag(with: event)
+    }
+
     override func rightMouseDown(with event: NSEvent) {
         let menu = NSMenu()
         menu.addItem(withTitle: "复制图片", action: #selector(copyToPasteboard), keyEquivalent: "").target = self
@@ -131,10 +139,25 @@ enum PinManager {
     static private(set) var pinsHidden = false
 
     static func pin(image: NSImage, at point: NSPoint, screen: NSScreen) {
-        let w = PinWindow(image: image, origin: point, group: currentGroup)
+        let w = PinWindow(image: image, origin: point, group: currentGroup, screen: screen)
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(w.contentView)
         NSApp.activate(ignoringOtherApps: true)
+        showFirstUseTipIfNeeded(for: w)
+    }
+
+    /// 第一次贴图时提示"双击关闭"
+    private static func showFirstUseTipIfNeeded(for pin: PinWindow) {
+        guard Settings.hintsEnabled, !Settings.shownPinDoubleClickTip else { return }
+        Settings.shownPinDoubleClickTip = true
+        let frame = pin.frame
+        let screen = pin.screen ?? NSScreen.main
+        // 提示放在贴图下方；如果下面没空间就放上方
+        var y = frame.minY - 44
+        if let screen, y < screen.visibleFrame.minY + 8 { y = frame.maxY + 12 }
+        Toast.show("双击贴图可关闭 · 右键有更多操作",
+                   near: NSPoint(x: frame.midX, y: y),
+                   duration: 4.0)
     }
 
     /// F3：把剪贴板里的图片或文字贴到屏幕上

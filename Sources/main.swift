@@ -152,6 +152,64 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-pinui") {
+            let img = NSImage(size: NSSize(width: 300, height: 160))
+            PinManager.pin(image: img, at: NSPoint(x: 400, y: 400), screen: NSScreen.main!)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                guard let w = PinWindow.all.first,
+                      let view = w.contentView as? PinView else { print("没有贴图窗口"); NSApp.terminate(nil); return }
+                print("贴图窗口数=\(PinWindow.all.count) 提示窗数=\(Toast.debugWindowCount)")
+                let ev = NSEvent.mouseEvent(with: .leftMouseDown,
+                                            location: NSPoint(x: 20, y: 20),
+                                            modifierFlags: [],
+                                            timestamp: ProcessInfo.processInfo.systemUptime,
+                                            windowNumber: w.windowNumber,
+                                            context: nil,
+                                            eventNumber: 0,
+                                            clickCount: 2,
+                                            pressure: 1)
+                if let ev { view.mouseDown(with: ev) }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    print("双击后贴图窗口数=\(PinWindow.all.count)（应为 0）")
+                    Settings.hintsEnabled = false
+                    Toast.show("这条不该出现")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        print("关闭提示开关后，新建提示窗=\(Toast.debugWindowCount)（应为 0）")
+                        Settings.hintsEnabled = true
+                        print("进程存活")
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-pinpos") {
+            CaptureController.shared.startDemo(editMode: false)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                guard let v = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first,
+                      let screen = v.window?.screen else { print("没有覆盖层窗口"); NSApp.terminate(nil); return }
+                let r = NSRect(x: 300, y: 260, width: 420, height: 300)
+                v.debugSelect(r)
+                let expect = NSPoint(x: screen.frame.minX + r.minX, y: screen.frame.maxY - r.maxY)
+                print("选区(flipped)=\(r) screen=\(screen.frame)")
+                print("期望贴图原点=\(expect) 尺寸=\(r.size)")
+                v.debugPin()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    for w in PinWindow.all {
+                        print("实际贴图 frame=\(w.frame)")
+                        let dx = w.frame.origin.x - expect.x, dy = w.frame.origin.y - expect.y
+                        print(dx == 0 && dy == 0 ? "位置一致 ✅" : "位置偏差 dx=\(dx) dy=\(dy) ❌")
+                    }
+                    print("提示开关=\(Settings.hintsEnabled) 首次提示已用=\(Settings.shownPinDoubleClickTip)")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                        for w in PinWindow.all { w.close() }
+                        print("关闭贴图后进程存活")
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--selftest") {
             CaptureController.shared.selfTest()
         } else if CommandLine.arguments.contains("--demo") {
@@ -217,6 +275,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         let disable = addItem(menu, "禁用快捷键", "disablehotkeys", #selector(toggleHotKeys))
         disable.state = hotKeysEnabled ? .off : .on
+        addItem(menu, "显示屏幕提示", "hints", #selector(toggleHints))
         menu.addItem(.separator())
 
         addItem(menu, "把 F1/F3 设为标准功能键…", "stdfn", #selector(setStandardFunctionKeys))
@@ -245,6 +304,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuRefs["switchgroup"]?.title = groupSwitchTitle
         menuRefs["clearhistory"]?.title = "清空截屏历史（\(History.count()) 张）"
         menuRefs["disablehotkeys"]?.state = hotKeysEnabled ? .off : .on
+        menuRefs["hints"]?.state = Settings.hintsEnabled ? .on : .off
     }
 
     // MARK: - 快捷键
@@ -328,6 +388,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.write("动作：切换贴图组（⌘F3）")
         PinManager.switchGroup()
         refreshMenu()
+    }
+
+    @objc private func toggleHints() {
+        Settings.hintsEnabled.toggle()
+        Log.write("动作：显示屏幕提示 → \(Settings.hintsEnabled)")
+        refreshMenu()
+        if Settings.hintsEnabled {
+            Toast.show("已开启屏幕提示")
+        }
     }
 
     @objc private func clearHistory() {

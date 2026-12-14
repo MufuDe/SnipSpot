@@ -794,6 +794,10 @@ final class OverlayView: NSView {
 
         drawSelectionFrame()
 
+        if scrollOnRelease, countdownLeft > 0, selRect.width > 3 {
+            drawCountdownBadge()
+        }
+
         if let s = startPoint {
             let r = AnnotationRenderer.normalized(s, dragPoint)
             drawSizeLabel(r)
@@ -817,6 +821,42 @@ final class OverlayView: NSView {
         border.lineWidth = 1.2
         NSColor.white.withAlphaComponent(0.9).setStroke()
         border.stroke()
+    }
+
+    /// 选区正中间的大号倒计时（延时捕获 / 滚动捕获都从松手开始数）
+    private func drawCountdownBadge() {
+        let center = NSPoint(x: selRect.midX, y: selRect.midY)
+        let r: CGFloat = min(64, max(34, min(selRect.width, selRect.height) * 0.16))
+        let circle = NSBezierPath(ovalIn: NSRect(x: center.x - r, y: center.y - r,
+                                                 width: r * 2, height: r * 2))
+        NSColor.black.withAlphaComponent(0.55).setFill()
+        circle.fill()
+        NSColor.white.withAlphaComponent(0.85).setStroke()
+        circle.lineWidth = 2
+        circle.stroke()
+
+        let number = "\(countdownLeft)"
+        let numAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: r * 1.05, weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let ns = (number as NSString).size(withAttributes: numAttrs)
+        (number as NSString).draw(at: NSPoint(x: center.x - ns.width / 2, y: center.y - ns.height / 2),
+                                  withAttributes: numAttrs)
+
+        let tip = "秒后开始滚动捕获 · 回车立即开始"
+        let tipAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.92)
+        ]
+        let ts = (tip as NSString).size(withAttributes: tipAttrs)
+        let tipY = min(center.y + r + 8, selRect.maxY - ts.height - 6)
+        let padding: CGFloat = 8
+        let bg = NSRect(x: center.x - ts.width / 2 - padding, y: tipY - 3,
+                        width: ts.width + padding * 2, height: ts.height + 6)
+        NSColor.black.withAlphaComponent(0.5).setFill()
+        NSBezierPath(roundedRect: bg, xRadius: 6, yRadius: 6).fill()
+        (tip as NSString).draw(at: NSPoint(x: center.x - ts.width / 2, y: tipY), withAttributes: tipAttrs)
     }
 
     private func drawImageEditor(_ img: NSImage) {

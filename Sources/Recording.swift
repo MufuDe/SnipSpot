@@ -363,8 +363,8 @@ final class RecordingOverlay: NSWindow {
         }
         session.onFinish = { url in
             cleanup()
-            Toast.show("录好了：\(url.lastPathComponent)", duration: 3.2)
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+            // 录完直接进编辑器：能先看一遍、掐头去尾，再决定导出
+            VideoEditor.open(url)
         }
         session.onError = { msg in
             cleanup()

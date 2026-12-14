@@ -110,7 +110,7 @@ enum ScreenCapturer {
         return result
     }
 
-    private static func pixelated(cg: CGImage, scale: CGFloat) -> NSImage? {
+    static func pixelated(cg: CGImage, scale: CGFloat) -> NSImage? {
         let ci = CIImage(cgImage: cg)
         guard let f = CIFilter(name: "CIPixellate") else { return nil }
         f.setValue(ci, forKey: kCIInputImageKey)

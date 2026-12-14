@@ -3,9 +3,38 @@ import AppKit
 final class PinWindow: NSWindow, NSWindowDelegate {
 
     static var all: [PinWindow] = []
+    /// 当前"选中"的贴图（点一下即可选中，按空格回到编辑工具栏）
+    static weak var selected: PinWindow?
 
-    let image: NSImage
+    private(set) var image: NSImage
     let groupIndex: Int
+
+    var isSelected = false {
+        didSet { contentView?.needsDisplay = true }
+    }
+
+    func select() {
+        if PinWindow.selected !== self {
+            PinWindow.selected?.isSelected = false
+            PinWindow.selected = self
+        }
+        isSelected = true
+    }
+
+    /// 重新编辑后替换内容：保持左上角不动，尺寸跟着新画面走
+    func setImage(_ img: NSImage) {
+        image = img
+        (contentView as? PinView)?.image = img
+        contentView?.needsDisplay = true
+        var size = img.size
+        if size.width < 20 || size.height < 20 { size = NSSize(width: 20, height: 20) }
+        if abs(frame.width - size.width) > 0.5 || abs(frame.height - size.height) > 0.5 {
+            let top = frame.maxY
+            setFrame(NSRect(x: frame.minX, y: top - size.height, width: size.width, height: size.height),
+                     display: true)
+            contentView?.frame = NSRect(origin: .zero, size: size)
+        }
+    }
 
     init(image: NSImage, origin: NSPoint, group: Int, screen: NSScreen? = nil) {
         self.image = image
@@ -39,13 +68,20 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    func windowDidResignKey(_ notification: Notification) {
+        if PinWindow.selected === self {
+            isSelected = false
+            PinWindow.selected = nil
+        }
+    }
+
     func windowWillClose(_ notification: Notification) {
         PinWindow.all.removeAll { $0 === self }
     }
 }
 
 final class PinView: NSView {
-    let image: NSImage
+    var image: NSImage
     var cornerRadius: CGFloat = 4
 
     init(image: NSImage) {
@@ -63,13 +99,26 @@ final class PinView: NSView {
                                 xRadius: cornerRadius, yRadius: cornerRadius)
         path.addClip()
         ImageDraw.upright(image, in: bounds)
-        NSColor.white.withAlphaComponent(0.25).setStroke()
-        path.lineWidth = 1
-        path.stroke()
+        if (window as? PinWindow)?.isSelected == true {
+            NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
+            let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1),
+                                      xRadius: cornerRadius, yRadius: cornerRadius)
+            border.lineWidth = 2
+            border.stroke()
+        } else {
+            NSColor.white.withAlphaComponent(0.25).setStroke()
+            path.lineWidth = 1
+            path.stroke()
+        }
     }
 
     override func keyDown(with event: NSEvent) {
         if event.keyCode == 53 { window?.close(); return }
+        // 空格：把这张贴图放回编辑状态（重新显示标注工具栏）
+        if event.keyCode == 49, let pin = window as? PinWindow {
+            CaptureController.shared.editPin(pin)
+            return
+        }
         if event.modifierFlags.contains(.command),
            event.charactersIgnoringModifiers?.lowercased() == "c" {
             copyToPasteboard()
@@ -97,6 +146,9 @@ final class PinView: NSView {
             window?.close()
             return
         }
+        (window as? PinWindow)?.select()
+        window?.makeKeyAndOrderFront(nil)
+        window?.makeFirstResponder(self)
         window?.performDrag(with: event)
     }
 

@@ -152,6 +152,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-ratio") {
+            CaptureController.shared.startDemo(editMode: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                guard let v = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first else {
+                    print("没有覆盖层"); NSApp.terminate(nil); return
+                }
+                print("初始：\(v.debugPixelText)  sel=\(v.selRect)")
+                let (chip, button) = v.debugChipFrames()
+                print("尺寸标签=\(chip) 比例按钮=\(button)")
+                v.debugRatio("正方形")
+                print("正方形：\(v.debugPixelText)  sel=\(v.selRect)")
+                v.debugRatio("9:16")
+                print("9:16：\(v.debugPixelText)  sel=\(v.selRect)")
+                v.debugRatio("2:3")
+                print("2:3：\(v.debugPixelText)  sel=\(v.selRect)")
+                v.debugSize("800 × 600")
+                print("手输 800×600：\(v.debugPixelText)  sel=\(v.selRect)")
+                v.debugRatio("自由格式")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { NSApp.terminate(nil) }
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-pinedit") {
+            let img = NSImage(size: NSSize(width: 300, height: 200))
+            img.lockFocus()
+            NSColor.systemTeal.setFill()
+            NSRect(x: 0, y: 0, width: 300, height: 200).fill()
+            ("贴图编辑 ABC" as NSString).draw(at: NSPoint(x: 20, y: 80),
+                                              withAttributes: [.font: NSFont.systemFont(ofSize: 26),
+                                                               .foregroundColor: NSColor.white])
+            img.unlockFocus()
+            PinManager.pin(image: img, at: NSPoint(x: 500, y: 400), screen: NSScreen.main!)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                guard let pin = PinWindow.all.first else { print("没有贴图"); NSApp.terminate(nil); return }
+                print("贴图 frame=\(pin.frame)")
+                CaptureController.shared.editPin(pin)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                guard let v = NSApp.windows.compactMap({ $0.contentView as? OverlayView })
+                    .first(where: { $0.editTarget != nil }) else {
+                    print("没有进入贴图编辑"); NSApp.terminate(nil); return
+                }
+                print("进入编辑：sel=\(v.selRect) 像素=\(v.debugPixelText) mode=\(v.mode)")
+                v.debugRatio("正方形")
+                print("正方形后 sel=\(v.selRect) 像素=\(v.debugPixelText)")
+                v.debugSize("\(Int(v.selRect.width * 2)) × \(Int(v.selRect.height * 2))")
+                print("手输后 sel=\(v.selRect) 像素=\(v.debugPixelText)")
+                v.debugPin()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    if let pin = PinWindow.all.first,
+                       let cg = pin.image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                        print("贴图新内容=\(cg.width)x\(cg.height) px，窗口=\(pin.frame)")
+                    }
+                    print("进程存活")
+                    NSApp.terminate(nil)
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-pinui") {
             let img = NSImage(size: NSSize(width: 300, height: 160))
             PinManager.pin(image: img, at: NSPoint(x: 400, y: 400), screen: NSScreen.main!)

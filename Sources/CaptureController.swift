@@ -3,6 +3,7 @@ import AppKit
 enum CaptureMode {
     case normal      // 框选 + 工具栏（F1）
     case autoCopy    // 松开鼠标直接复制（⌘F1）
+    case scroll      // 框选后直接开始滚动捕获
 }
 
 @MainActor
@@ -14,7 +15,15 @@ final class CaptureController {
     private var cursorPushed = false
     private var mode: CaptureMode = .normal
 
-    func start(mode: CaptureMode = .normal) {
+    func start(mode: CaptureMode = .normal, preset: NSRect? = nil, ignoringDelay: Bool = false) {
+        if !ignoringDelay, Settings.captureDelay > 0 {
+            let secs = Settings.captureDelay
+            Toast.show("\(secs) 秒后截屏…")
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(secs)) {
+                self.start(mode: mode, preset: preset, ignoringDelay: true)
+            }
+            return
+        }
         self.mode = mode
         // 上一次截图被系统弹窗等打断时，把残留状态清掉，避免之后热键失灵
         if active {
@@ -42,6 +51,7 @@ final class CaptureController {
                     return
                 }
                 self.present(shots)
+                if let preset { self.applyPreset(preset) }
             } catch {
                 self.fail("屏幕捕获失败：\(error.localizedDescription)")
             }
@@ -65,6 +75,7 @@ final class CaptureController {
             w.owner = self
             let view = OverlayView(shot: shot, controller: self)
             view.autoCopyOnRelease = (mode == .autoCopy)
+            view.scrollOnRelease = (mode == .scroll)
             view.frame = NSRect(origin: .zero, size: shot.screen.frame.size)
             w.contentView = view
             w.setFrame(shot.screen.frame, display: true)
@@ -72,6 +83,33 @@ final class CaptureController {
             w.makeKeyAndOrderFront(nil)
             w.makeFirstResponder(view)
             windows.append(w)
+        }
+    }
+
+    /// 用上一次的选区直接再截一次
+    func captureLastRegion() {
+        guard let r = Settings.lastRegionRect else {
+            Toast.show("还没有上一次的截图区域，先框选一次")
+            return
+        }
+        start(mode: .normal, preset: r)
+    }
+
+    /// 滚动捕获
+    func startScroll(viewRect: NSRect, screen: NSScreen) {
+        let session = ScrollSession(screen: screen, rect: viewRect)
+        session.start()
+    }
+
+    private func applyPreset(_ r: NSRect) {
+        for w in windows {
+            guard let v = w.contentView as? OverlayView, let s = w.screen else { continue }
+            guard s.frame.intersects(r) else { continue }
+            let f = s.frame
+            let rect = NSRect(x: r.minX - f.minX, y: f.maxY - r.maxY,
+                              width: r.width, height: r.height)
+            v.applyPreset(rect)
+            return
         }
     }
 
@@ -191,8 +229,16 @@ final class CaptureController {
 
     // MARK: - 自定义截屏：鼠标所在屏幕直接存成文件，不弹工具栏
 
-    func quickSave() {
+    func quickSave(ignoringDelay: Bool = false) {
         guard !active else { return }
+        if !ignoringDelay, Settings.captureDelay > 0 {
+            let secs = Settings.captureDelay
+            Toast.show("\(secs) 秒后截取整屏…")
+            DispatchQueue.main.asyncAfter(deadline: .now() + Double(secs)) {
+                self.quickSave(ignoringDelay: true)
+            }
+            return
+        }
         guard ScreenCapturer.hasPermission() else {
             ScreenCapturer.requestPermission()
             return
@@ -218,6 +264,10 @@ final class CaptureController {
             try? data.write(to: url)
             History.add(image)
             NSSound(named: "Tink")?.play()
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.writeObjects([image])
+            Toast.show("整屏已保存并复制：\(url.lastPathComponent)")
             print("快速截屏已保存：\(url.path)")
         }
     }

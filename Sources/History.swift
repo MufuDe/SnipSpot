@@ -1,9 +1,9 @@
 import AppKit
 
-/// 截屏历史：每次出图都留一份 PNG，最多 50 张，菜单里可以一键清空。
+/// 截屏历史：每次出图都留一份 PNG，最多 100 张，菜单里可以一键清空。
 enum History {
 
-    static let maxCount = 50
+    static let maxCount = 100
 
     static var directory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]

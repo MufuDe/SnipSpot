@@ -35,6 +35,7 @@ final class OverlayView: NSView {
     private(set) var selRect: NSRect = .zero
 
     var autoCopyOnRelease = false
+    var scrollOnRelease = false
     var tool: Tool = .rect
     var colorIndex = 0
     var lineWidth: CGFloat = 3
@@ -192,7 +193,14 @@ final class OverlayView: NSView {
         if event.clickCount == 2 {
             selRect = bounds
             dragPoint = p
-            if autoCopyOnRelease { copyNow() } else { enterEditing() }
+            if scrollOnRelease {
+                controller.startScroll(viewRect: bounds, screen: shot.screen)
+                controller.cancel()
+            } else if autoCopyOnRelease {
+                copyNow()
+            } else {
+                enterEditing()
+            }
             return
         }
         startPoint = p
@@ -253,6 +261,13 @@ final class OverlayView: NSView {
             return
         }
 
+        if selRect.width > 3, selRect.height > 3, scrollOnRelease {
+            let r = selRect
+            controller.startScroll(viewRect: r, screen: shot.screen)
+            controller.cancel()
+            return
+        }
+
         if selRect.width > 3, selRect.height > 3 {
             if autoCopyOnRelease {
                 copyNow()
@@ -264,6 +279,24 @@ final class OverlayView: NSView {
             startPoint = nil
             needsDisplay = true
         }
+    }
+
+    /// 用上一次的选区直接进入编辑
+    func applyPreset(_ rect: NSRect) {
+        var r = rect.intersection(bounds)
+        if r.width < 8 || r.height < 8 { r = bounds }
+        selRect = r
+        dragPoint = NSPoint(x: r.midX, y: r.midY)
+        enterEditing()
+    }
+
+    /// 记下这次的选区，供“捕获上次区域”复用
+    private func rememberRegion() {
+        let r = selRect.intersection(bounds)
+        guard r.width > 4, r.height > 4 else { return }
+        let f = shot.screen.frame
+        Settings.saveLastRegion(NSRect(x: f.minX + r.minX, y: f.maxY - r.maxY,
+                                       width: r.width, height: r.height))
     }
 
     private func enterEditing() {
@@ -497,6 +530,7 @@ final class OverlayView: NSView {
     }
 
     private func copyNow() {
+        rememberRegion()
         guard let img = renderResult() else { controller.cancel(); return }
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -506,6 +540,7 @@ final class OverlayView: NSView {
     }
 
     private func commitCopy() {
+        rememberRegion()
         guard let img = renderResult() else { controller.cancel(); return }
         let pb = NSPasteboard.general
         pb.clearContents()
@@ -515,6 +550,7 @@ final class OverlayView: NSView {
     }
 
     private func commitSave() {
+        rememberRegion()
         guard let img = renderResult() else { controller.cancel(); return }
         History.add(img)
         let panel = NSSavePanel()
@@ -536,6 +572,7 @@ final class OverlayView: NSView {
     }
 
     private func commitPin() {
+        rememberRegion()
         guard let img = renderResult() else { controller.cancel(); return }
         History.add(img)
         if let target = editTarget {

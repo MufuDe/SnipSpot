@@ -14,6 +14,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var hotKeysEnabled = true
     private var menuRefs: [String: NSMenuItem] = [:]
+    private var recentMenu = NSMenu()
+    private var delayMenu = NSMenu()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 托盘常驻：关掉最后一个窗口（比如贴图窗口）时不要被系统"自动终止"掉进程
@@ -150,6 +152,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if CommandLine.arguments.contains("--dump-menu") {
             dumpMenu()
             NSApp.terminate(nil)
+            return
+        }
+        if CommandLine.arguments.contains("--test-scrollfix") {
+            let w = 300, h = 500
+            var rows = [[UInt8]]()
+            var seed: UInt32 = 12345
+            func next() -> UInt8 {
+                seed = seed &* 1103515245 &+ 12345
+                return UInt8((seed >> 16) & 0xFF)
+            }
+            for _ in 0..<(h + 60) {
+                var row = [UInt8]()
+                for x in 0..<w { row.append(x % 7 == 0 ? next() : next() & 0b11110000) }
+                rows.append(row)
+            }
+            var prev = [UInt8](), cur = [UInt8]()
+            for y in 0..<h { prev.append(contentsOf: rows[y]) }
+            for y in 0..<h { cur.append(contentsOf: rows[y + 37]) }
+            let d = ScrollSession.estimateShift(prev: prev, cur: cur, width: w, height: h)
+            print("合成的滚动位移应为 37，检测结果=\(String(describing: d))")
+            let same = ScrollSession.estimateShift(prev: prev, cur: prev, width: w, height: h)
+            print("两帧完全一样时结果=\(String(describing: same))（应为 nil）")
+            NSApp.terminate(nil)
+            return
+        }
+        if CommandLine.arguments.contains("--test-scrollhud") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                let s = ScrollSession(screen: NSScreen.main!, rect: NSRect(x: 200, y: 200, width: 400, height: 300))
+                s.start()
+                print("滚动会话已启动；HUD 存在=\(NSApp.windows.contains { $0 is ScrollHUDWindow })")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) {
+                    s.cancel()
+                    print("取消后会话已清理=\(ScrollSession.current == nil)")
+                    NSApp.terminate(nil)
+                }
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-lastregion") {
+            Settings.saveLastRegion(NSRect(x: 300, y: 300, width: 400, height: 250))
+            print("已存上次区域=\(String(describing: Settings.lastRegionRect))")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                CaptureController.shared.captureLastRegion()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                if let v = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first {
+                    print("覆盖层选区=\(v.selRect) 模式=\(v.mode)")
+                    let f = v.shot.screen.frame
+                    let back = NSRect(x: f.minX + v.selRect.minX, y: f.maxY - v.selRect.maxY,
+                                      width: v.selRect.width, height: v.selRect.height)
+                    print("换算回屏幕坐标=\(back)（应等于 300,300,400,250）")
+                } else { print("没有覆盖层") }
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-delay") {
+            Settings.captureDelay = 3
+            let t0 = Date()
+            print("设置延时 3 秒，开始计时")
+            CaptureController.shared.start(mode: .normal)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                print("0.5 秒时是否已出现覆盖层=\(NSApp.windows.contains { $0.contentView is OverlayView })（应为 false）")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5.5) {
+                let has = NSApp.windows.contains { $0.contentView is OverlayView }
+                print("5.5 秒时是否已出现覆盖层=\(has)（应为 true），耗时 \(String(format: "%.1f", Date().timeIntervalSince(t0))) 秒")
+                CaptureController.shared.cancel()
+                Settings.captureDelay = 0
+                NSApp.terminate(nil)
+            }
             return
         }
         if CommandLine.arguments.contains("--test-ratio") {
@@ -321,6 +394,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 fn: keyEquivalent(UInt32(NSF1FunctionKey), .command))
         addItem(menu, "自定义截屏", "quicksave", #selector(quickSave),
                 fn: keyEquivalent(UInt32(NSF1FunctionKey), .shift))
+        addItem(menu, "捕获上次区域", "lastregion", #selector(captureLast),
+                fn: keyEquivalent(UInt32(NSF1FunctionKey), .option))
+        addItem(menu, "滚动捕获…", "scroll", #selector(scrollCapture))
+
+        let delayItem = NSMenuItem(title: "延时捕获", action: nil, keyEquivalent: "")
+        delayMenu = NSMenu()
+        for secs in [0, 3, 5, 10, 30] {
+            let it = NSMenuItem(title: secs == 0 ? "无" : "\(secs) 秒",
+                                action: #selector(setDelay(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = secs
+            delayMenu.addItem(it)
+        }
+        delayItem.submenu = delayMenu
+        menu.addItem(delayItem)
         menu.addItem(.separator())
 
         addItem(menu, "贴图", "pin", #selector(pinClipboard),
@@ -330,11 +418,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         addItem(menu, groupSwitchTitle, "switchgroup", #selector(switchPinGroup),
                 fn: keyEquivalent(UInt32(NSF3FunctionKey), .command))
         addItem(menu, "清空截屏历史（\(History.count()) 张）", "clearhistory", #selector(clearHistory))
+        let recentItem = NSMenuItem(title: "最近捕获", action: nil, keyEquivalent: "")
+        recentItem.submenu = recentMenu
+        menu.addItem(recentItem)
         menu.addItem(.separator())
 
         let disable = addItem(menu, "禁用快捷键", "disablehotkeys", #selector(toggleHotKeys))
         disable.state = hotKeysEnabled ? .off : .on
         addItem(menu, "显示屏幕提示", "hints", #selector(toggleHints))
+        addItem(menu, "最近捕获数量…", "recentcount", #selector(configureRecentCount))
         menu.addItem(.separator())
 
         addItem(menu, "把 F1/F3 设为标准功能键…", "stdfn", #selector(setStandardFunctionKeys))
@@ -364,6 +456,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuRefs["clearhistory"]?.title = "清空截屏历史（\(History.count()) 张）"
         menuRefs["disablehotkeys"]?.state = hotKeysEnabled ? .off : .on
         menuRefs["hints"]?.state = Settings.hintsEnabled ? .on : .off
+        for item in delayMenu.items {
+            item.state = (item.tag == Settings.captureDelay) ? .on : .off
+        }
+        refreshRecentMenu()
     }
 
     // MARK: - 快捷键
@@ -456,6 +552,76 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Settings.hintsEnabled {
             Toast.show("已开启屏幕提示")
         }
+    }
+
+    @objc private func captureLast() {
+        Log.write("动作：捕获上次区域")
+        CaptureController.shared.captureLastRegion()
+    }
+
+    @objc private func scrollCapture() {
+        Log.write("动作：滚动捕获")
+        CaptureController.shared.start(mode: .scroll)
+    }
+
+    @objc private func setDelay(_ sender: NSMenuItem) {
+        Settings.captureDelay = sender.tag
+        Log.write("动作：延时捕获 → \(sender.tag) 秒")
+        refreshMenu()
+        Toast.show(sender.tag == 0 ? "已关闭延时" : "延时 \(sender.tag) 秒")
+    }
+
+    @objc private func openRecent(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.open(url)
+    }
+
+    @objc private func openHistoryFolder() {
+        NSWorkspace.shared.open(History.directory)
+    }
+
+    private func refreshRecentMenu() {
+        recentMenu.removeAllItems()
+        let files = Array(History.files().prefix(Settings.recentCount))
+        if files.isEmpty {
+            let empty = NSMenuItem(title: "（还没有捕获记录）", action: nil, keyEquivalent: "")
+            empty.isEnabled = false
+            recentMenu.addItem(empty)
+        } else {
+            let fmt = DateFormatter()
+            fmt.dateFormat = "MM-dd HH:mm:ss"
+            for url in files {
+                let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? Date()
+                let item = NSMenuItem(title: fmt.string(from: date), action: #selector(openRecent(_:)),
+                                      keyEquivalent: "")
+                item.target = self
+                item.representedObject = url
+                recentMenu.addItem(item)
+            }
+            recentMenu.addItem(.separator())
+            let folder = NSMenuItem(title: "打开历史文件夹", action: #selector(openHistoryFolder),
+                                    keyEquivalent: "")
+            folder.target = self
+            recentMenu.addItem(folder)
+        }
+    }
+
+    @objc private func configureRecentCount() {
+        let alert = NSAlert()
+        alert.messageText = "最近捕获显示多少条"
+        alert.informativeText = "默认 10 条，最多 100 条。菜单太长反而不方便，建议 10~20 条就够用。"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 120, height: 24))
+        field.stringValue = "\(Settings.recentCount)"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "保存")
+        alert.addButton(withTitle: "取消")
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let v = Int(field.stringValue.trimmingCharacters(in: .whitespaces)) ?? Settings.recentCount
+        Settings.recentCount = v
+        Log.write("动作：最近捕获数量 → \(Settings.recentCount)")
+        refreshMenu()
+        Toast.show("最近捕获显示 \(Settings.recentCount) 条")
     }
 
     @objc private func clearHistory() {
@@ -561,6 +727,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             let state = item.state == .on ? " [✓]" : ""
             print("\(item.title)\(state)   →  \(mods)\(key)")
+            if let sub = item.submenu {
+                refreshMenu()
+                for s in sub.items {
+                    let st = s.state == .on ? " [✓]" : ""
+                    print("    └ \(s.title)\(st)")
+                }
+            }
         }
         print("\n热键注册：\(HotKeyCenter.shared.registeredNames)  失败：\(HotKeyCenter.shared.failedNames)")
         print("截屏历史：\(History.count()) 张")

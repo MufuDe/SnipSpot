@@ -34,6 +34,44 @@ enum HoverRegion {
         return best
     }
 
+    /// 调试用：把命中窗口的 AX 子树前几层打出来（role / 位置 / 尺寸 / 子节点数）
+    static func debugTree(at point: CGPoint, maxDepth: Int) -> [String]? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return nil }
+        var out: [String] = []
+        for info in list {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+            guard let pidN = info[kCGWindowOwnerPID as String] as? Int32, pidN != getpid() else { continue }
+            guard let b = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  let x = b["X"], let y = b["Y"], let w = b["Width"], let h = b["Height"] else { continue }
+            guard point.x >= x, point.x <= x + w, point.y >= y, point.y <= y + h else { continue }
+            let app = AXUIElementCreateApplication(pidN)
+            AXUIElementSetMessagingTimeout(app, 1.0)
+            var winsRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &winsRef) == .success,
+                  let wins = winsRef as? [AXUIElement], let win = wins.first else { continue }
+            walk(win, depth: 0, maxDepth: maxDepth, point: point, into: &out)
+            return out
+        }
+        return out
+    }
+
+    private static func walk(_ el: AXUIElement, depth: Int, maxDepth: Int, point: CGPoint, into out: inout [String]) {
+        if out.count > 120 { return }
+        var roleRef: CFTypeRef?
+        AXUIElementCopyAttributeValue(el, kAXRoleAttribute as CFString, &roleRef)
+        let role = (roleRef as? String) ?? "?"
+        let f = frame(of: el)
+        var kidsRef: CFTypeRef?
+        let err = AXUIElementCopyAttributeValue(el, kAXChildrenAttribute as CFString, &kidsRef)
+        let kids = (kidsRef as? [AXUIElement]) ?? []
+        let pad = String(repeating: "  ", count: depth)
+        let contains = f.map { $0.contains(point) } ?? false
+        out.append("\(pad)\(role) frame=\(f.map { "\(Int($0.minX)),\(Int($0.minY)) \(Int($0.width))x\(Int($0.height))" } ?? "nil") 含点=\(contains) kidsErr=\(err.rawValue) kids=\(kids.count)")
+        guard depth < maxDepth else { return }
+        for k in kids.prefix(20) { walk(k, depth: depth + 1, maxDepth: maxDepth, point: point, into: &out) }
+    }
+
     private static func frame(of el: AXUIElement) -> CGRect? {
         var posRef: CFTypeRef?, sizeRef: CFTypeRef?
         AXUIElementCopyAttributeValue(el, kAXPositionAttribute as CFString, &posRef)
@@ -47,6 +85,21 @@ enum HoverRegion {
     }
 
     /// 拿到光标下那一层真正的元素：覆盖层挡着的时候按“下一层是哪个窗口”去它的 AX 树里找
+    /// 光标底下那个窗口的屏幕矩形（全局坐标、左上原点、不含自己）
+    static func windowRect(at point: CGPoint) -> CGRect? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for info in list {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+            guard let pidN = info[kCGWindowOwnerPID as String] as? Int32, pidN != getpid() else { continue }
+            guard let b = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  let x = b["X"], let y = b["Y"], let w = b["Width"], let h = b["Height"] else { continue }
+            let r = CGRect(x: x, y: y, width: w, height: h)
+            if r.contains(point) { return r }
+        }
+        return nil
+    }
+
     private static func elementAt(_ point: CGPoint) -> AXUIElement? {
         let sys = AXUIElementCreateSystemWide()
         var hit: AXUIElement?

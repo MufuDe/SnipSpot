@@ -475,17 +475,91 @@ final class OverlayView: NSView {
         let scr = shot.screen
         let H = NSScreen.screens.first?.frame.maxY ?? scr.frame.maxY
         let global = CGPoint(x: p.x + scr.frame.minX, y: p.y + (H - scr.frame.maxY))
-        guard let g = HoverRegion.detect(at: global, limitTo: scr) else {
+        let win = HoverRegion.windowRect(at: global)
+
+        // ① 先用辅助功能（AX）识别，快、而且能精确到列表项、按钮这一级
+        var g = HoverRegion.detect(at: global, limitTo: scr)
+        // AX 只给回整个窗口（很多自绘界面的 App 就是这样，比如微信）＝没识别出东西
+        if let a = g, let w = win,
+           a.width * a.height > w.width * w.height * 0.6 {
+            g = nil
+        }
+        // ② AX 没结果就用像素法兜底：从光标处的颜色往外做连通区域填充，取它的外接矩形
+        if g == nil, let w = win, let f = floodRect(at: p, window: w) {
+            g = f
+        }
+        if ProcessInfo.processInfo.environment["SNIPSPOT_HOVERLOG"] != nil {
+            let line = "p=\(p) win=\(String(describing: win)) ax=\(String(describing: HoverRegion.detect(at: global, limitTo: scr))) hit=\(String(describing: g))\n"
+            if let fh = FileHandle(forWritingAtPath: "/tmp/hovertrace.log") {
+                fh.seekToEndOfFile(); fh.write(line.data(using: .utf8)!); try? fh.close()
+            } else { FileManager.default.createFile(atPath: "/tmp/hovertrace.log", contents: line.data(using: .utf8)) }
+        }
+        guard let hit = g else {
             if hoverRect != nil { hoverRect = nil; needsDisplay = true }
             return
         }
-        let r = NSRect(x: g.minX - scr.frame.minX,
-                       y: g.minY - (H - scr.frame.maxY),
-                       width: g.width, height: g.height)
+        let r = NSRect(x: hit.minX - scr.frame.minX,
+                       y: hit.minY - (H - scr.frame.maxY),
+                       width: hit.width, height: hit.height)
         if hoverRect != r {
             hoverRect = r
             needsDisplay = true
         }
+    }
+
+    /// 像素法兜底：①同色连通块的外接矩形（卡片、气泡、图片、按钮都行）
+    /// ②同色块找不出来时，退化成“光标所在那一带内容（文字行）的包围盒”
+    private func floodRect(at p: NSPoint, window w: CGRect) -> CGRect? {
+        guard let sampler = shot.sampler else { return nil }
+        let scr = shot.screen
+        let H = NSScreen.screens.first?.frame.maxY ?? scr.frame.maxY
+        let scale = shot.scale
+        // 窗口（全局左上坐标）→ 视图坐标 → 像素
+        let vx0 = (w.minX - scr.frame.minX) * scale
+        let vy0 = (w.minY - (H - scr.frame.maxY)) * scale
+        let vx1 = (w.maxX - scr.frame.minX) * scale
+        let vy1 = (w.maxY - (H - scr.frame.maxY)) * scale
+        let clip = (x0: Int(vx0), y0: Int(vy0), x1: Int(vx1), y1: Int(vy1))
+        let seedX = Int(p.x * scale), seedY = Int(p.y * scale)
+        let clipW = CGFloat(clip.x1 - clip.x0)
+        let clipH = CGFloat(clip.y1 - clip.y0)
+        let clipArea = clipW * clipH
+        let log = ProcessInfo.processInfo.environment["SNIPSPOT_HOVERLOG"] != nil
+        func logLine(_ t: String) {
+            FileHandle.standardError.write((t + "\n").data(using: .utf8)!)
+        }
+
+        func toRect(_ f: PixelSampler.Flood) -> NSRect {
+            NSRect(x: CGFloat(f.x0) / scale, y: CGFloat(f.y0) / scale,
+                   width: CGFloat(f.width) / scale, height: CGFloat(f.height) / scale)
+        }
+
+        // ① 同色连通块
+        if let f = sampler.floodBounds(from: seedX, seedY, clip: clip,
+                                       tolerance: 14, maxPixels: 1_500_000) {
+            let r = toRect(f)
+            let foundArea = CGFloat(f.width) * CGFloat(f.height)
+            let ok = r.width >= 40 && r.height >= 32 && f.fill >= 0.72 && foundArea < clipArea * 0.92
+            if log { logLine("FLOOD1 rect=\(r) fill=\(f.fill) ok=\(ok)") }
+            if ok { return r }
+        } else if log {
+            logLine("FLOOD1 nil（区域太大或太小）")
+        }
+
+        // ② 内容行包围盒
+        if let f = sampler.inkBounds(seedX: seedX, seedY, clip: clip) {
+            let r = toRect(f)
+            let foundArea = CGFloat(f.width) * CGFloat(f.height)
+            let wPt = clipW / scale
+            let hPt = clipH / scale
+            let ok = r.width >= 40 && r.height >= 14 && foundArea < clipArea * 0.92
+                && r.height < hPt * 0.45 && (r.width < wPt * 0.95 || r.height < 60)
+            if log { logLine("FLOOD2 rect=\(r) ok=\(ok)") }
+            if ok { return r }
+        } else if log {
+            logLine("FLOOD2 nil")
+        }
+        return nil
     }
 
     /// 直接采用某个矩形作为选区（点选识别出来的那块区域时用）
@@ -1518,6 +1592,8 @@ final class OverlayView: NSView {
         if ProcessInfo.processInfo.environment["NO_MAG"] != nil { return }
         let p = dragPoint
         guard bounds.contains(p) else { return }
+        // 只是悬停、还没开始拖的时候不弹放大镜，免得挡住要框的那块
+        if mode == .selecting, startPoint == nil, selRect.width < 4, countdownLeft == 0 { return }
         let side: CGFloat = 132
         let zoom: CGFloat = 8
         var origin = NSPoint(x: p.x + 22, y: p.y + 22)
@@ -1535,7 +1611,14 @@ final class OverlayView: NSView {
                               width: cropSide, height: cropSide).integral
         if let crop = shot.cg.cropping(to: cropRect) {
             NSBezierPath(roundedRect: frame, xRadius: 6, yRadius: 6).addClip()
-            ImageDraw.upright(crop, in: frame, interpolation: .none)
+            if let ctx = NSGraphicsContext.current?.cgContext {
+                ctx.saveGState()
+                ctx.interpolationQuality = .none
+                ctx.translateBy(x: frame.minX, y: frame.maxY)
+                ctx.scaleBy(x: 1, y: -1)
+                ctx.draw(crop, in: CGRect(x: 0, y: 0, width: side, height: side))
+                ctx.restoreGState()
+            }
         }
 
         // 边框

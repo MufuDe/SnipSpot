@@ -305,6 +305,56 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 55) { t.invalidate(); session.finish() }
             return
         }
+        if CommandLine.arguments.contains("--probe-ax") {
+            let args = CommandLine.arguments
+            let i = args.firstIndex(of: "--probe-ax") ?? 0
+            let x = Double(args[safe: i + 1] ?? "") ?? 700
+            let y = Double(args[safe: i + 2] ?? "") ?? 400
+            let pt = CGPoint(x: x, y: y)
+            print("AX 可信=\(AXIsProcessTrusted())  探测点=\(pt)")
+            if let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] {
+                for info in list {
+                    guard let b = info[kCGWindowBounds as String] as? [String: CGFloat],
+                          let bx = b["X"], let by = b["Y"], let bw = b["Width"], let bh = b["Height"] else { continue }
+                    let r = CGRect(x: bx, y: by, width: bw, height: bh)
+                    guard r.contains(pt) else { continue }
+                    let layer = info[kCGWindowLayer as String] as? Int ?? -999
+                    let pid = info[kCGWindowOwnerPID as String] as? Int32 ?? -1
+                    let owner = info[kCGWindowOwnerName as String] as? String ?? "?"
+                    let num = info[kCGWindowNumber as String] as? Int ?? -1
+                    print("窗口 layer=\(layer) pid=\(pid) owner=\(owner) num=\(num) bounds=\(r)")
+                    if layer == 0 {
+                        let app = AXUIElementCreateApplication(pid)
+                        AXUIElementSetMessagingTimeout(app, 0.6)
+                        var winsRef: CFTypeRef?
+                        let err = AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &winsRef)
+                        let wins = winsRef as? [AXUIElement] ?? []
+                        print("   AXWindows err=\(err.rawValue) 数量=\(wins.count) 本进程=\(pid == getpid())")
+                        for w in wins {
+                            var titleRef: CFTypeRef?
+                            AXUIElementCopyAttributeValue(w, kAXTitleAttribute as CFString, &titleRef)
+                            var pRef: CFTypeRef?, sRef: CFTypeRef?
+                            AXUIElementCopyAttributeValue(w, kAXPositionAttribute as CFString, &pRef)
+                            AXUIElementCopyAttributeValue(w, kAXSizeAttribute as CFString, &sRef)
+                            var wp = CGPoint.zero, ws = CGSize.zero
+                            if let pRef { AXValueGetValue(pRef as! AXValue, .cgPoint, &wp) }
+                            if let sRef { AXValueGetValue(sRef as! AXValue, .cgSize, &ws) }
+                            print("     窗口 '\(titleRef as? String ?? "")' pos=\(wp) size=\(ws) 与CG差=(\(wp.x - bx),\(wp.y - by),\(ws.width - bw),\(ws.height - bh))")
+                        }
+                    }
+                }
+            }
+            if let rows = HoverRegion.debugTree(at: pt, maxDepth: 4) {
+                for r in rows { print("TREE \(r)") }
+            }
+            if let g = HoverRegion.detect(at: pt, limitTo: NSScreen.screens.first ?? NSScreen.main!) {
+                print("HoverRegion => \(g)")
+            } else {
+                print("HoverRegion => nil")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
+            return
+        }
         if CommandLine.arguments.contains("--test-hover") {
             // 调试：开框选覆盖层，然后把光标挪到指定位置，看“悬停自动识别”框住了什么
             let args = CommandLine.arguments

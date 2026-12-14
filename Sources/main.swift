@@ -123,6 +123,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 14) { NSApp.terminate(nil) }
             return
         }
+        if CommandLine.arguments.contains("--hover-recent") {
+            // 真机验证：打开托盘菜单，用 AX 找到「最近捕获」那一行，把鼠标挪上去展开子菜单，再截图
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                self.statusItem.button?.performClick(nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                guard let pt = Self.findMenuItemPosition(title: "最近捕获") else {
+                    print("没找到菜单项"); NSApp.terminate(nil); return
+                }
+                CGWarpMouseCursorPosition(CGPoint(x: pt.x, y: pt.y))
+                print("鼠标挪到 \(pt)")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) {
+                if let cg = CGDisplayCreateImage(CGMainDisplayID()),
+                   let d = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+                    try? d.write(to: URL(fileURLWithPath: "/tmp/hover.png"))
+                }
+                print("已截图")
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--open-recent") {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
+                self.refreshRecentMenu()
+                self.recentMenu.popUp(positioning: nil,
+                                      at: NSPoint(x: 400, y: 300), in: nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { NSApp.terminate(nil) }
+            return
+        }
         if CommandLine.arguments.contains("--open-menu") {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) {
                 print("performClick → \(String(describing: self.statusItem.button?.performClick(nil)))")
@@ -154,6 +185,37 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-scrollprobe"),
+           i + 3 < CommandLine.arguments.count,
+           let x = Double(CommandLine.arguments[i + 1]),
+           let y = Double(CommandLine.arguments[i + 2]),
+           let amt = Int32(CommandLine.arguments[i + 3]) {
+            let pt = NSPoint(x: x, y: y)
+            print("AX 可信=\(ScrollSession.accessibilityGranted)")
+            CGWarpMouseCursorPosition(CGPoint(x: pt.x, y: pt.y))
+            for _ in 0..<3 {
+                if let up = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                    wheelCount: 1, wheel1: 4000, wheel2: 0, wheel3: 0) {
+                    up.post(tap: .cghidEventTap)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+            print("回到顶部后比例=\(String(describing: ScrollSession.scrollFraction(at: pt)))")
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                CGWarpMouseCursorPosition(CGPoint(x: pt.x, y: pt.y))
+                if let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                                    wheelCount: 1, wheel1: -amt, wheel2: 0, wheel3: 0) {
+                    ev.post(tap: .cghidEventTap)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                    print("滚 \(amt) px 后比例=\(String(describing: ScrollSession.scrollFraction(at: pt)))")
+                    NSApp.terminate(nil)
+                }
+            }
+            }
+            return
+        }
+
         if let i = CommandLine.arguments.firstIndex(of: "--test-scrollauto"),
            i + 4 < CommandLine.arguments.count,
            let x = Double(CommandLine.arguments[i + 1]),
@@ -173,7 +235,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 NSApp.terminate(nil)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { session.start() }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 30) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 100) {
                 print("超时未完成，手动结束"); session.finish()
             }
             return
@@ -225,6 +287,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 NSApp.terminate(nil)
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { session.start() }
+            // 有辅助功能权限时让程序自己发滚轮（和真实用法一致），没有才由测试自己滚
+            guard !ScrollSession.accessibilityGranted else {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 55) { session.finish() }
+                return
+            }
             // 每 0.75s 往下滚 120pt，滚到底为止
             let t = Timer.scheduledTimer(withTimeInterval: 0.75, repeats: true) { _ in
                 offset = min(offset + 120, max(0, docH - 520))
@@ -845,14 +912,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             recentMenu.addItem(empty)
         } else {
             let fmt = DateFormatter()
-            fmt.dateFormat = "MM-dd HH:mm:ss"
+            fmt.locale = Locale(identifier: "zh_CN")
+            fmt.dateFormat = "MM月dd日 HH:mm"
             for url in files {
                 let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
                     .contentModificationDate ?? Date()
-                let item = NSMenuItem(title: fmt.string(from: date), action: #selector(openRecent(_:)),
-                                      keyEquivalent: "")
+                let info = CaptureThumbnail.load(url: url)
+                let sizeText = info.map { "\($0.width) × \($0.height)" } ?? "图片"
+                let text = "\(sizeText)   \(fmt.string(from: date))"
+                let item = NSMenuItem(title: text, action: #selector(openRecent(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = url
+                // 菜单自带的 image 会被压成 16pt，缩略图看不清，这里用自绘的行视图
+                let row = RecentRowView(title: text, thumb: info?.image, ratio: info?.aspect)
+                row.onClick = { [weak self, weak item] in
+                    guard let self, let item else { return }
+                    self.openRecent(item)
+                }
+                item.view = row
                 recentMenu.addItem(item)
             }
             recentMenu.addItem(.separator())
@@ -1063,4 +1140,157 @@ MainActor.assumeIsolated {
     app.delegate = delegate
     app.setActivationPolicy(.accessory)
     app.run()
+}
+
+/// 最近捕获用的缩略图：直接读 PNG 文件头拿像素尺寸，再抽一张小图给菜单
+enum CaptureThumbnail {
+
+    struct Info {
+        let image: NSImage
+        let width: Int
+        let height: Int
+        let aspect: CGFloat
+    }
+
+    static func load(url: URL, maxSide: CGFloat = 44) -> Info? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any]
+        let pxW = (props?[kCGImagePropertyPixelWidth] as? NSNumber)?.intValue ?? 0
+        let pxH = (props?[kCGImagePropertyPixelHeight] as? NSNumber)?.intValue ?? 0
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 160
+        ]
+        guard var cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return nil }
+        // 长截图整张压进 44pt 里就只剩一片白，取顶部一段（约 3:2）当预览更有信息量
+        let topH = Int(Double(cg.width) / 1.5)
+        if cg.height > topH, topH > 0,
+           let cropped = cg.cropping(to: CGRect(x: 0, y: 0, width: cg.width, height: topH)) {
+            cg = cropped
+        }
+        let aspect = CGFloat(cg.width) / CGFloat(max(1, cg.height))
+        var w = maxSide
+        var h = w / aspect
+        if h > maxSide { h = maxSide; w = h * aspect }
+        // 统一塞进一个方框里（四周留白），菜单宽度才不会被撑开
+        let canvas = NSImage(size: NSSize(width: maxSide, height: maxSide))
+        canvas.lockFocus()
+        NSColor.clear.setFill()
+        NSRect(x: 0, y: 0, width: maxSide, height: maxSide).fill()
+        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        img.draw(in: NSRect(x: (maxSide - w) / 2, y: (maxSide - h) / 2, width: w, height: h))
+        canvas.unlockFocus()
+        return Info(image: canvas, width: pxW, height: pxH, aspect: aspect)
+    }
+}
+
+/// 「最近捕获」里的一行：左边缩略图，右边尺寸 + 时间（菜单自带 image 会被压成 16pt，只能自绘）
+final class RecentRowView: NSView {
+
+    private let title: String
+    private let thumb: NSImage?
+    private let ratio: CGFloat?
+    private var hovered = false
+    private var tracking: NSTrackingArea?
+    var onClick: (() -> Void)?
+
+    init(title: String, thumb: NSImage?, ratio: CGFloat?) {
+        self.title = title
+        self.thumb = thumb
+        self.ratio = ratio
+        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 46))
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override var intrinsicContentSize: NSSize { NSSize(width: 320, height: 46) }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let tracking { removeTrackingArea(tracking) }
+        let t = NSTrackingArea(rect: .zero,
+                               options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(t)
+        tracking = t
+    }
+
+    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
+    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+
+    override func mouseDown(with event: NSEvent) {
+        // 自绘菜单项不会自动触发 action，这里手动关掉菜单再执行
+        enclosingMenuItem?.menu?.cancelTracking()
+        let act = onClick
+        DispatchQueue.main.async { act?() }
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        if hovered {
+            NSColor.controlAccentColor.withAlphaComponent(0.85).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 5, yRadius: 5).fill()
+        }
+        let box = NSRect(x: 12, y: 5, width: 64, height: 36)
+        if let thumb {
+            NSColor.white.setFill()
+            NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
+            NSColor.black.withAlphaComponent(0.14).setStroke()
+            let border = NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3)
+            border.lineWidth = 1
+            border.stroke()
+
+            var w = box.width - 4
+            var h = w / max(0.2, ratio ?? 1)
+            if h > box.height - 4 {
+                h = box.height - 4
+                w = h * max(0.2, ratio ?? 1)
+            }
+            let r = NSRect(x: box.midX - w / 2, y: box.midY - h / 2, width: w, height: h)
+            thumb.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
+        }
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular),
+            .foregroundColor: hovered ? NSColor.white : NSColor.labelColor
+        ]
+        let size = (title as NSString).size(withAttributes: attrs)
+        (title as NSString).draw(at: NSPoint(x: box.maxX + 12, y: (bounds.height - size.height) / 2),
+                                 withAttributes: attrs)
+    }
+}
+
+extension AppDelegate {
+
+    /// 在 AX 菜单树里找某个菜单项的位置（屏幕坐标，左上原点）
+    static func findMenuItemPosition(title: String) -> CGPoint? {
+        let app = AXUIElementCreateApplication(getpid())
+        func search(_ e: AXUIElement, _ depth: Int) -> CGPoint? {
+            guard depth < 12 else { return nil }
+            var roleRef: CFTypeRef?
+            AXUIElementCopyAttributeValue(e, kAXRoleAttribute as CFString, &roleRef)
+            let role = (roleRef as? String) ?? ""
+            if role == "AXMenuItem" {
+                var tRef: CFTypeRef?
+                AXUIElementCopyAttributeValue(e, kAXTitleAttribute as CFString, &tRef)
+                if let t = tRef as? String, t.contains(title) {
+                    var pRef: CFTypeRef?, sRef: CFTypeRef?
+                    AXUIElementCopyAttributeValue(e, kAXPositionAttribute as CFString, &pRef)
+                    AXUIElementCopyAttributeValue(e, kAXSizeAttribute as CFString, &sRef)
+                    var p = CGPoint.zero, sz = CGSize.zero
+                    if let pRef { AXValueGetValue(pRef as! AXValue, .cgPoint, &p) }
+                    if let sRef { AXValueGetValue(sRef as! AXValue, .cgSize, &sz) }
+                    return CGPoint(x: p.x + sz.width / 2, y: p.y + sz.height / 2)
+                }
+            }
+            var kidsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(e, kAXChildrenAttribute as CFString, &kidsRef) == .success,
+               let kids = kidsRef as? [AXUIElement] {
+                for k in kids { if let hit = search(k, depth + 1) { return hit } }
+            }
+            return nil
+        }
+        return search(app, 0)
+    }
 }

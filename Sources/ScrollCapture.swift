@@ -22,6 +22,16 @@ final class ScrollSession {
     /// 有辅助功能权限时自己发滚轮事件；没有就退化成“用户手动滚、程序负责拼接”
     private var autoScroll = false
     private var dumpIndex = 0
+    /// 每轮发多少像素的滚轮量，按实际测到的位移自适应调整
+    private var scrollAmount: Int32 = 240
+    /// 滚动条比例（AX）：纯文本这种"每行一样高、图像比对天然有歧义"的内容靠它兜底
+    private var prevFraction: Double?
+    /// 1 个滚动条比例对应多少像素，跑第一轮就标定出来
+    private var pixelsPerFraction: Double = 0
+    /// 最近一次成功拼接时对应的滚动条比例，收尾时用它补上最后一小段
+    private var fractionAtLastAppend: Double?
+    /// 滚动条比例标定了两次以上、且结果一致，才敢拿它当尺子
+    private var fractionCalibrations = 0
     /// 拼接完成后交给上层的回调：把长图丢进编辑器
     var onImage: ((NSImage, NSScreen) -> Void)?
 
@@ -40,6 +50,38 @@ final class ScrollSession {
     static func requestAccessibility() -> Bool {
         let key = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         return AXIsProcessTrustedWithOptions([key: true] as CFDictionary)
+    }
+
+    /// 读光标处滚动区域的纵向滚动条比例（0~1），用来探明应用一次滚轮事件到底滚了多少
+    static func scrollFraction(at p: NSPoint) -> Double? {
+        let sys = AXUIElementCreateSystemWide()
+        var el: AXUIElement?
+        guard AXUIElementCopyElementAtPosition(sys, Float(p.x), Float(p.y), &el) == .success,
+              let start = el else { return nil }
+        var cur = start
+        for _ in 0..<12 {
+            var roleRef: CFTypeRef?
+            AXUIElementCopyAttributeValue(cur, kAXRoleAttribute as CFString, &roleRef)
+            let role = (roleRef as? String) ?? ""
+            if role == "AXScrollArea" {
+                var barRef: CFTypeRef?
+                if AXUIElementCopyAttributeValue(cur, kAXVerticalScrollBarAttribute as CFString,
+                                                 &barRef) == .success, let bar = barRef {
+                    var vRef: CFTypeRef?
+                    if AXUIElementCopyAttributeValue(bar as! AXUIElement,
+                                                     kAXValueAttribute as CFString, &vRef) == .success,
+                       let v = vRef as? NSNumber {
+                        return v.doubleValue
+                    }
+                }
+            }
+            var parentRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(cur, kAXParentAttribute as CFString, &parentRef) == .success,
+               let par = parentRef {
+                cur = par as! AXUIElement
+            } else { break }
+        }
+        return nil
     }
 
     static func openAccessibilitySettings() {
@@ -70,6 +112,7 @@ final class ScrollSession {
             prevGray = f.gray
         }
         guard width > 0 else { cancel(); return }
+        prevFraction = ScrollSession.scrollFraction(at: anchorPoint)
         if autoScroll {
             warpCursorIntoRegion()
             timer = Timer.scheduledTimer(withTimeInterval: 0.6, repeats: true) { [weak self] _ in
@@ -96,9 +139,14 @@ final class ScrollSession {
         guard ScrollSession.current === self, autoScroll else { return }
         // 每一轮都重新对准选区中心，保证滚轮事件落在这个框里
         warpCursorIntoRegion()
-        guard let ev = CGEvent(scrollWheelEvent2Source: nil, units: .line,
-                               wheelCount: 1, wheel1: -6, wheel2: 0, wheel3: 0) else { return }
+        guard let ev = CGEvent(scrollWheelEvent2Source: nil, units: .pixel,
+                               wheelCount: 1, wheel1: -scrollAmount, wheel2: 0, wheel3: 0) else { return }
         ev.post(tap: .cghidEventTap)
+    }
+
+    /// 选区中心（屏幕左上原点），AX 查询和滚轮都对准这里
+    private var anchorPoint: NSPoint {
+        NSPoint(x: screen.frame.minX + rect.midX, y: screen.frame.minY + rect.midY)
     }
 
     /// 把鼠标挪进选区，滚轮事件才会落到正确的窗口上
@@ -122,29 +170,92 @@ final class ScrollSession {
             try? out.write(to: URL(fileURLWithPath: path))
             dumpIndex += 1
         }
+        // 除了图像比对，再读一次滚动条比例：纯文本/表格这种周期性内容光靠图像会有歧义
+        var dFrac = 0.0
+        if let frac = ScrollSession.scrollFraction(at: anchorPoint) {
+            if let pf = prevFraction { dFrac = frac - pf }
+            prevFraction = frac
+        }
+        let dImage = shift(prev: prevGray, cur: f.gray)
+        let conf = dImage.map { ScrollSession.shiftConfidence(prev: prevGray, cur: f.gray,
+                                                              width: width, height: height, d: $0) } ?? -1
+
+        let limit = Int(Double(height) * 0.92)
+        var d = 0
+        let imageTrusted = (dImage ?? 0) > 2 && conf > 0.55
+        if imageTrusted, let di = dImage {
+            d = di
+            if dFrac > 1e-5 {
+                let per = Double(di) / dFrac
+                if pixelsPerFraction > 0, abs(per - pixelsPerFraction) / pixelsPerFraction < 0.12 {
+                    fractionCalibrations += 1
+                } else {
+                    fractionCalibrations = 1
+                }
+                pixelsPerFraction = per
+            }
+        } else if dFrac > 1e-6, pixelsPerFraction > 0 {
+            // 图像认不出来（纯文本这种内容重复的）时，用"滚动条走了多少"折算像素。
+            // 标定还没稳的时候，要求它和"这轮发出去的滚轮量"对得上，避免读到别的滚动条
+            let cand = Int((dFrac * pixelsPerFraction).rounded())
+            let expected = Double(scrollAmount) * Double(scale)
+            let plausible = fractionCalibrations >= 2
+                || (expected > 0 && abs(Double(cand) - expected) <= expected * 0.25)
+            if cand > 2, cand <= limit, plausible {
+                d = cand
+                if fractionCalibrations < 2 { fractionCalibrations += 1 }
+            }
+        }
+
         if ProcessInfo.processInfo.environment["SNIPSPOT_TRACE"] != nil {
-            let d0 = shift(prev: prevGray, cur: f.gray)
-            let c = d0.map { ScrollSession.shiftConfidence(prev: prevGray, cur: f.gray,
-                                                           width: width, height: height, d: $0) } ?? -1
-            let line = "tick d=\(String(describing: d0)) conf=\(String(format: "%.2f", c)) rows=\(rowsAdded)\n"
+            let line = "tick dImg=\(String(describing: dImage)) conf=\(String(format: "%.2f", conf)) dFrac=\(String(format: "%.6f", dFrac)) pxPerFrac=\(Int(pixelsPerFraction)) d=\(d) rows=\(rowsAdded) amt=\(scrollAmount)\n"
             if let h2 = FileHandle(forWritingAtPath: "/tmp/scrolltrace.log") {
                 h2.seekToEndOfFile(); h2.write(line.data(using: .utf8)!); h2.closeFile()
             } else { try? line.write(toFile: "/tmp/scrolltrace.log", atomically: true, encoding: .utf8) }
         }
-        guard let d = shift(prev: prevGray, cur: f.gray), d > 2,
-              ScrollSession.shiftConfidence(prev: prevGray, cur: f.gray,
-                                            width: width, height: height, d: d) > 0.55 else {
+
+        guard d > 2, d <= limit else {
             emptyTicks += 1
+            // 滚太快匹配不上时退一半滚轮量再试
+            if autoScroll, emptyTicks == 2 { scrollAmount = max(60, scrollAmount / 2) }
             // 自动模式：连续 4 轮（约 2.4s）没动就当作到底；手动模式宽限到 10 轮（约 4s）
             if emptyTicks >= (autoScroll ? 4 : 10) { finish() }
             return
         }
         emptyTicks = 0
+        if autoScroll {
+            // 让每轮大概滚掉半屏多一点：太少会慢，太多会拼不上
+            let target = Int(Double(height) * 0.45)
+            let cap = Int32(Double(height) * 0.55 / Double(scale))
+            if d < target * 7 / 10 {
+                scrollAmount = min(cap, scrollAmount * 3 / 2 + 20)
+            } else if d > target * 13 / 10 {
+                scrollAmount = max(60, scrollAmount * 2 / 3)
+            }
+        }
         let totalRows = composite.count / (width * 4)
         if totalRows + d > maxRows { finish(); return }
         let start = (height - d) * width * 4
         composite.append(contentsOf: f.rgba[start...])
         rowsAdded += d
+        fractionAtLastAppend = prevFraction
+    }
+
+    /// 收尾：最后一段经常因为动画没停稳少拼几行，这里按滚动条比例把尾巴补齐
+    private func appendTailIfNeeded() {
+        guard pixelsPerFraction > 0, let last = fractionAtLastAppend,
+              let frac = ScrollSession.scrollFraction(at: anchorPoint) else { return }
+        let delta = frac - last
+        guard delta > 1e-6 else { return }
+        var d = Int((delta * pixelsPerFraction).rounded())
+        d = min(max(d, 3), height)
+        guard let f = grab(), f.w == width, f.h == height else { return }
+        let totalRows = composite.count / (width * 4)
+        guard totalRows + d <= maxRows else { return }
+        let start = (height - d) * width * 4
+        composite.append(contentsOf: f.rgba[start...])
+        rowsAdded += d
+        fractionAtLastAppend = frac
     }
 
     func finish() {
@@ -152,6 +263,7 @@ final class ScrollSession {
         stopped = true
         timer?.invalidate(); timer = nil
         hud?.close(); hud = nil
+        appendTailIfNeeded()
         ScrollSession.current = nil
         guard let cg = makeImage() else {
             Toast.show("没有抓到内容")
@@ -218,7 +330,8 @@ final class ScrollSession {
     /// 找 cur 相对 prev 向上滚动了多少像素：cur[y] ≈ prev[y+d]
     /// 只拿“有内容”的行做匹配——整行纯色的行对位移没有信息量，
     /// 拿它们参与打分会让所有 d 都得到 0 分，从而误判成 3 像素的小位移。
-    static func estimateShift(prev: [UInt8], cur: [UInt8], width w: Int, height h: Int) -> Int? {
+    static func estimateShift(prev: [UInt8], cur: [UInt8], width w: Int, height h: Int,
+                              hint: Int? = nil) -> Int? {
         let maxSearch = h - 24
         guard maxSearch > 6, prev.count >= w * h, cur.count >= w * h else { return nil }
         let stepX = max(1, w / 160)
@@ -268,8 +381,11 @@ final class ScrollSession {
             }
         }
         guard best > 0, bestScore < 8 else { return nil }
-        // 内容高度重复（表格、等距文本行）时，好几个 d 都能对得很齐：
-        // 这时宁可不拼也不能拼错，直接当作“没动”
+        // 内容高度重复（表格、等距文本行）时，d、d+行高、d+2×行高… 都能对得很齐。
+        // 以前这里直接判“没动”，结果对纯文本几乎必定在第一轮之后停掉。
+        // 现在改成：挑一个"像真的"的解——优先贴近上一轮的位移，没有参照就取最小的那个。
+        // 内容周期重复（纯文本每行一样高、表格）时，d、d+行高… 都能对得很齐，
+        // 单靠图像无法判断到底滚了几行：这里交还 nil，让调用方用滚动条比例去定夺。
         if let second = scores.enumerated()
             .filter({ abs($0.offset + 2 - best) > 4 })
             .map({ $0.element })

@@ -35,6 +35,7 @@ final class OverlayView: NSView {
     private(set) var selRect: NSRect = .zero
 
     var autoCopyOnRelease = false
+    var ocrOnRelease = false
     var scrollOnRelease = false
     var tool: Tool = .rect
     var colorIndex = 0
@@ -69,7 +70,7 @@ final class OverlayView: NSView {
     private var pinSource: CGImage?
     private var pinPixelated: NSImage?
     private var ratioName = "自由格式"
-    private var sizeEditor: NSTextField?
+    private var sizeFields: [NSTextField] = []
 
     // 滚动捕获结果：整张长图缩放到屏幕上做编辑
     private var imageSource: NSImage?
@@ -250,7 +251,7 @@ final class OverlayView: NSView {
         cancelCountdown()
 
         if mode == .editing {
-            if sizeEditor != nil { commitSizeEdit() }
+            if !sizeFields.isEmpty { commitSizeEdit() }
             if minimapVisible {
                 layoutMinimap()
                 if minimapPanel.contains(p) {
@@ -265,15 +266,16 @@ final class OverlayView: NSView {
                 panFrom = (p, imageRect)
                 return
             }
-            let (chip, ratioButton) = sizeChipFrames(for: selRect)
-            if ratioButton.contains(p) {
-                showRatioMenu(from: ratioButton)
+            let parts = sizeChipParts(for: selRect)
+            if parts.button.contains(p) {
+                showRatioMenu(from: parts.button)
                 return
             }
-            if chip.contains(p) {
-                if event.clickCount == 2 { beginSizeEdit() }
+            if parts.wRect.contains(p) || parts.hRect.contains(p) {
+                beginSizeEdit(focusHeight: parts.hRect.contains(p) && !parts.wRect.contains(p))
                 return
             }
+            if parts.chip.contains(p) { return }
             if event.clickCount == 2, selRect.insetBy(dx: -2, dy: -2).contains(p), hitToolbar(p) == nil {
                 commitCopy()
                 return
@@ -422,7 +424,10 @@ final class OverlayView: NSView {
         }
 
         if selRect.width > 3, selRect.height > 3 {
-            if autoCopyOnRelease {
+            if ocrOnRelease {
+                rememberRegion()
+                controller.finishOCR(from: self, rect: selRect)
+            } else if autoCopyOnRelease {
                 copyNow()
             } else {
                 enterEditing()
@@ -432,6 +437,15 @@ final class OverlayView: NSView {
             startPoint = nil
             needsDisplay = true
         }
+    }
+
+    /// 从原始截图里干净地裁一块（不带标注），给 OCR 用
+    func cropCleanCG(_ r: NSRect) -> CGImage? {
+        let k = shot.scale
+        let px = CGRect(x: r.minX * k, y: r.minY * k,
+                        width: r.width * k, height: r.height * k).integral
+        guard px.width > 1, px.height > 1 else { return nil }
+        return shot.cg.cropping(to: px)
     }
 
     // MARK: - 滚动捕获的自动开始
@@ -701,10 +715,8 @@ final class OverlayView: NSView {
     private func handleKey(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
         if event.keyCode == 53 { // Esc
-            if let f = sizeEditor {
-                f.removeFromSuperview()
-                sizeEditor = nil
-                window?.makeFirstResponder(self)
+            if !sizeFields.isEmpty {
+                closeSizeFields()
                 needsDisplay = true
                 return true
             }
@@ -1356,33 +1368,57 @@ final class OverlayView: NSView {
     }
 
     /// 尺寸标签和它右边的比例按钮的位置
-    private func sizeChipFrames(for r: NSRect) -> (chip: NSRect, button: NSRect) {
-        let text = pixelSizeText(r)
-        let attrs: [NSAttributedString.Key: Any] = [
-            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        ]
-        let ts = (text as NSString).size(withAttributes: attrs)
-        let h = ts.height + 6
+    private func sizeNumbers(_ r: NSRect) -> (String, String) {
+        let w = Int((r.width * pxScale).rounded())
+        let h = Int((r.height * pxScale).rounded())
+        return ("\(w)", "\(h)")
+    }
+
+    /// 把尺寸标签拆成：[宽度] × [高度]，两段都能单独点进去改
+    private func sizeChipParts(for r: NSRect) -> (chip: NSRect, wRect: NSRect, hRect: NSRect, times: NSRect, button: NSRect) {
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+        let attrs: [NSAttributedString.Key: Any] = [.font: font]
+        let (wt, ht) = sizeNumbers(r)
+        let wW = max(20, (wt as NSString).size(withAttributes: attrs).width + 6)
+        let hW = max(20, (ht as NSString).size(withAttributes: attrs).width + 6)
+        let sep: CGFloat = 14
+        let h = (wt as NSString).size(withAttributes: attrs).height + 6
         var y = r.minY - h - 6
         if y < 2 { y = r.minY + 6 }
         y = min(max(2, y), max(2, bounds.height - h - 2))
-        let chipW = ts.width + 14
+        let chipW = wW + sep + hW + 10
         let chipX = min(max(2, r.minX), max(2, bounds.width - chipW - 6))
         let chip = NSRect(x: chipX, y: y, width: chipW, height: h)
+        let wRect = NSRect(x: chip.minX + 5, y: chip.minY, width: wW, height: h)
+        let times = NSRect(x: wRect.maxX, y: chip.minY, width: sep, height: h)
+        let hRect = NSRect(x: times.maxX, y: chip.minY, width: hW, height: h)
         let button = NSRect(x: chip.maxX + 4, y: chip.minY, width: h, height: h)
-        return (chip, button)
+        return (chip, wRect, hRect, times, button)
+    }
+
+    private func sizeChipFrames(for r: NSRect) -> (chip: NSRect, button: NSRect) {
+        let p = sizeChipParts(for: r)
+        return (p.chip, p.button)
     }
 
     private func drawSizeLabel(_ r: NSRect) {
-        let text = pixelSizeText(r)
+        let (chip, wRect, hRect, times, button) = sizeChipParts(for: r)
+        let (wt, ht) = sizeNumbers(r)
+        NSColor(srgbRed: 0.1, green: 0.11, blue: 0.13, alpha: 0.85).setFill()
+        NSBezierPath(roundedRect: chip, xRadius: 4, yRadius: 4).fill()
+
+        // 正在编辑的时候两个数字让位给输入框，中间的 × 留着
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
             .foregroundColor: NSColor.white
         ]
-        let (chip, button) = sizeChipFrames(for: r)
-        NSColor(srgbRed: 0.1, green: 0.11, blue: 0.13, alpha: 0.85).setFill()
-        NSBezierPath(roundedRect: chip, xRadius: 4, yRadius: 4).fill()
-        (text as NSString).draw(at: NSPoint(x: chip.minX + 7, y: chip.minY + 3), withAttributes: attrs)
+        let lineH = (wt as NSString).size(withAttributes: attrs).height
+        let ty = chip.midY - lineH / 2
+        if sizeFields.isEmpty {
+            drawCentered(wt, in: wRect, y: ty, attrs: attrs)
+            drawCentered(ht, in: hRect, y: ty, attrs: attrs)
+        }
+        drawCentered("×", in: times, y: ty, attrs: attrs)
 
         guard mode == .editing else { return }
         NSColor(srgbRed: 0.1, green: 0.11, blue: 0.13, alpha: 0.85).setFill()
@@ -1394,6 +1430,12 @@ final class OverlayView: NSView {
         glyph.line(to: NSPoint(x: button.midX + 4, y: button.midY - 1.5))
         glyph.lineWidth = 1.6
         glyph.stroke()
+    }
+
+    private func drawCentered(_ text: String, in rect: NSRect, y: CGFloat,
+                              attrs: [NSAttributedString.Key: Any]) {
+        let w = (text as NSString).size(withAttributes: attrs).width
+        (text as NSString).draw(at: NSPoint(x: rect.midX - w / 2, y: y), withAttributes: attrs)
     }
 
     // MARK: - 比例与尺寸
@@ -1426,11 +1468,16 @@ final class OverlayView: NSView {
 
     func debugSize(_ text: String) {
         beginSizeEdit()
-        sizeEditor?.stringValue = text
+        let nums = text.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
+        if nums.count >= 2 {
+            sizeFields[0].stringValue = "\(nums[0])"
+            sizeFields[1].stringValue = "\(nums[1])"
+        }
         commitSizeEdit()
     }
 
     func debugChipFrames() -> (NSRect, NSRect) { sizeChipFrames(for: selRect) }
+    func debugOpenSizeEditor(_ focusHeight: Bool) { beginSizeEdit(focusHeight: focusHeight) }
     func debugZoom(_ factor: CGFloat, at p: NSPoint) {
         zoomImage(by: factor, around: zoomAnchor(p))
         needsDisplay = true
@@ -1476,38 +1523,114 @@ final class OverlayView: NSView {
         layoutToolbar()
     }
 
-    private func beginSizeEdit() {
-        guard sizeEditor == nil else { return }
-        let (chip, _) = sizeChipFrames(for: selRect)
-        let f = NSTextField(frame: NSRect(x: chip.minX,
-                                          y: chip.minY,
-                                          width: max(120, chip.width + 30),
-                                          height: chip.height + 4))
-        f.stringValue = pixelSizeText(selRect)
-        f.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
-        f.alignment = .center
-        f.focusRingType = .none
-        f.target = self
-        f.action = #selector(commitSizeEdit)
-        addSubview(f)
-        sizeEditor = f
-        window?.makeFirstResponder(f)
+    /// 打开两个输入框：[宽] × [高]，各自独立可改
+    private func beginSizeEdit(focusHeight: Bool = false) {
+        guard sizeFields.isEmpty else { return }
+        let parts = sizeChipParts(for: selRect)
+        let (wt, ht) = sizeNumbers(selRect)
+        func makeField(_ rect: NSRect, _ text: String) -> NSTextField {
+            let f = NSTextField(frame: rect.insetBy(dx: -3, dy: -1))
+            f.stringValue = text
+            f.font = .monospacedDigitSystemFont(ofSize: 12, weight: .medium)
+            f.alignment = .center
+            f.focusRingType = .none
+            f.isBordered = false
+            f.drawsBackground = true
+            f.backgroundColor = NSColor(srgbRed: 0.1, green: 0.11, blue: 0.13, alpha: 1)
+            f.textColor = .white
+            f.target = self
+            f.action = #selector(commitSizeEdit)
+            return f
+        }
+        let wf = makeField(parts.wRect, wt)
+        let hf = makeField(parts.hRect, ht)
+        addSubview(wf)
+        addSubview(hf)
+        sizeFields = [wf, hf]
+        wf.nextKeyView = hf
+        hf.nextKeyView = wf
+        let focus = focusHeight ? hf : wf
+        window?.makeFirstResponder(focus)
+        focus.currentEditor()?.selectAll(nil)
+        needsDisplay = true
+    }
+
+    private func closeSizeFields() {
+        sizeFields.forEach { $0.removeFromSuperview() }
+        sizeFields.removeAll()
+        window?.makeFirstResponder(self)
+    }
+
+    /// 当前的固定比例（自由格式返回 nil）
+    private func fixedRatioValue() -> CGFloat? {
+        switch ratioName {
+        case "自由格式":
+            return nil
+        case "原始比例":
+            let b = sourceFrame
+            return b.width / max(1, b.height)
+        case "墙纸":
+            let f = shot.screen.frame
+            return f.width / max(1, f.height)
+        default:
+            if let c = ratioChoices.first(where: { $0.0 == ratioName })?.1, c > 0 { return c }
+            return nil
+        }
     }
 
     @objc private func commitSizeEdit() {
-        guard let f = sizeEditor else { return }
-        let text = f.stringValue
-        f.removeFromSuperview()
-        sizeEditor = nil
-        window?.makeFirstResponder(self)
-        let nums = text.split(whereSeparator: { !$0.isNumber }).compactMap { Int($0) }
-        guard nums.count >= 2, nums[0] > 4, nums[1] > 4 else { needsDisplay = true; return }
+        guard !sizeFields.isEmpty else { return }
+        let texts = sizeFields.map { $0.stringValue }
+        closeSizeFields()
+
         let origin = selRect.origin
-        let w = min(CGFloat(nums[0]) / pxScale, bounds.maxX - origin.x)
-        let h = min(CGFloat(nums[1]) / pxScale, bounds.maxY - origin.y)
-        selRect = NSRect(x: origin.x, y: origin.y, width: max(10, w), height: max(10, h))
+        let limit: NSRect
+        if imageSource != nil { limit = imageRect }
+        else if editTarget != nil { limit = pinRect }
+        else { limit = bounds }
+        let availW = max(16, (limit.maxX - origin.x) * pxScale)
+        let availH = max(16, (limit.maxY - origin.y) * pxScale)
+
+        // 只认数字，且必须落在“从左上角起还有这么多地方”的范围里；瞎填就退回原值
+        func sane(_ t: String, _ maxPx: CGFloat) -> CGFloat? {
+            let digits = t.filter { $0.isNumber }
+            guard let v = Int(digits), v >= 8 else { return nil }
+            return min(CGFloat(v), floor(maxPx))
+        }
+        let oldW = (selRect.width * pxScale).rounded()
+        let oldH = (selRect.height * pxScale).rounded()
+        var wPx = sane(texts[0], availW) ?? oldW
+        var hPx = sane(texts[1], max(16, availH)) ?? oldH
+        let widthChanged = abs(wPx - oldW) > 0.5
+        let heightChanged = abs(hPx - oldH) > 0.5
+        // 两个数都自己改了，就按他填的来（顺手切成自由格式）；只改一边才跟着比例算另一边
+        if widthChanged && heightChanged {
+            ratioName = "自由格式"
+        }
+        if let ratio = fixedRatioValue(), ratio > 0 {
+            if widthChanged {
+                hPx = (wPx / ratio).rounded()
+            } else {
+                wPx = (hPx * ratio).rounded()
+            }
+            if hPx > availH { hPx = floor(availH); wPx = (hPx * ratio).rounded() }
+            if wPx > availW { wPx = floor(availW); hPx = (wPx / ratio).rounded() }
+        }
+        wPx = max(8, min(wPx, floor(availW)))
+        hPx = max(8, min(hPx, floor(availH)))
+        selRect = NSRect(x: origin.x, y: origin.y,
+                         width: wPx / pxScale, height: hPx / pxScale)
         layoutToolbar()
         needsDisplay = true
+    }
+
+    override func cancelOperation(_ sender: Any?) {
+        if !sizeFields.isEmpty {
+            closeSizeFields()
+            needsDisplay = true
+            return
+        }
+        super.cancelOperation(sender)
     }
 
     /// 长图编辑的导出：从原图裁出选区，再叠标注

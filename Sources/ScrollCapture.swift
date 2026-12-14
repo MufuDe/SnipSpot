@@ -62,7 +62,7 @@ final class ScrollSession {
                               : "滚动捕获中：请用触控板/滚轮向下滚动内容，按 Esc 或点“完成”结束")
         hud?.onFinish = { [weak self] in self?.finish() }
         hud?.onCancel = { [weak self] in self?.cancel() }
-        hud?.show(on: screen)
+        hud?.show(on: screen, avoiding: rect)
         // 先抓一帧打底
         if let f = grab() {
             width = f.w; height = f.h
@@ -94,6 +94,8 @@ final class ScrollSession {
 
     private func postScroll() {
         guard ScrollSession.current === self, autoScroll else { return }
+        // 每一轮都重新对准选区中心，保证滚轮事件落在这个框里
+        warpCursorIntoRegion()
         guard let ev = CGEvent(scrollWheelEvent2Source: nil, units: .line,
                                wheelCount: 1, wheel1: -6, wheel2: 0, wheel3: 0) else { return }
         ev.post(tap: .cghidEventTap)
@@ -338,9 +340,18 @@ final class ScrollHUDWindow: NSWindow {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    func show(on screen: NSScreen) {
-        let f = screen.visibleFrame
-        setFrameOrigin(NSPoint(x: f.midX - frame.width / 2, y: f.maxY - frame.height - 24))
+    func show(on screen: NSScreen, avoiding rect: NSRect) {
+        let f = screen.frame
+        // 优先放在选区下面，放不下就放上面，避免浮窗被一起截进长图
+        let rectTop = f.maxY - rect.minY      // 选区上沿（Cocoa 坐标）
+        let rectBottom = f.maxY - rect.maxY   // 选区下沿
+        var y = rectBottom - frame.height - 10
+        if y < f.minY + 10 { y = rectTop + 10 }
+        if y + frame.height > f.maxY - 16 { y = f.maxY - frame.height - 16 }
+        var x = f.minX + rect.midX - frame.width / 2
+        x = max(f.minX + 12, min(x, f.maxX - frame.width - 12))
+        setFrameOrigin(NSPoint(x: x, y: y))
+        level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()))
         makeKeyAndOrderFront(nil)
         makeFirstResponder(contentView)
     }

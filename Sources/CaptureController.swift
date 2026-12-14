@@ -97,9 +97,20 @@ final class CaptureController {
 
     /// 滚动捕获：自动滚屏抓帧，拼完把长图交给编辑器
     func startScroll(viewRect: NSRect, screen: NSScreen) {
+        for w in windows where w.isVisible {
+            (w.contentView as? OverlayView)?.enterScrollRunning()
+            w.ignoresMouseEvents = true
+        }
         let session = ScrollSession(screen: screen, rect: viewRect)
         session.onImage = { [weak self] img, scr in
-            self?.editImage(img, on: scr)
+            guard let self else { return }
+            // 先把遮罩层收掉，再拿长图开编辑器
+            let list = self.windows
+            self.windows.removeAll()
+            list.forEach { $0.orderOut(nil); $0.close() }
+            self.popCursor()
+            self.active = false
+            self.editImage(img, on: scr)
         }
         session.start()
     }

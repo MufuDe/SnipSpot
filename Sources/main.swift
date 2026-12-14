@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import Carbon.HIToolbox
 
 @MainActor
@@ -396,6 +397,134 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 20) { NSApp.terminate(nil) }
+            return
+        }
+        if CommandLine.arguments.contains("--test-recscreen") {
+            RecordingOverlay.beginScreen()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.5) {
+                print("整屏录制中=\(RecordingSession.current != nil)")
+                RecordingSession.current?.stop()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { NSApp.terminate(nil) }
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-countdown") {
+            let rect = NSRect(x: 300, y: 300, width: 700, height: 400)
+            RecordCountdown.show(rect: rect, seconds: 5) {
+                print("倒计时结束，应当开始录制")
+                NSApp.terminate(nil)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.3) {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                p.arguments = ["-x", "/tmp/cd1.png"]
+                try? p.run(); p.waitUntilExit()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-recpause") {
+            let rect = NSRect(x: 300, y: 300, width: 480, height: 300)
+            guard let screen = NSScreen.main else { NSApp.terminate(nil); return }
+            let session = RecordingSession(screen: screen, rect: rect)
+            RecordingSession.current = session
+            session.onFinish = { url in
+                let asset = AVURLAsset(url: url)
+                print("暂停测试成片时长 \(String(format: "%.2f", CMTimeGetSeconds(asset.duration))) 秒（实际录 3+3=6，暂停 3 秒不算）")
+                NSApp.terminate(nil)
+            }
+            session.onError = { m in print("失败：\(m)"); NSApp.terminate(nil) }
+            session.start()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) { session.pause(); print("暂停") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) { session.resume(); print("继续") }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 9.0) { session.stop() }
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-recflow") {
+            let a = CommandLine.arguments
+            let x = Double(a[safe: i + 1] ?? "") ?? 300
+            let y = Double(a[safe: i + 2] ?? "") ?? 260
+            let w = Double(a[safe: i + 3] ?? "") ?? 700
+            let h = Double(a[safe: i + 4] ?? "") ?? 400
+            func post(_ type: CGEventType, _ p: CGPoint) {
+                if let e = CGEvent(mouseEventSource: nil, mouseType: type,
+                                   mouseCursorPosition: p, mouseButton: .left) {
+                    e.post(tap: .cghidEventTap)
+                }
+            }
+            func snap(_ path: String, then: @escaping () -> Void) {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                p.arguments = ["-x", path]
+                try? p.run(); p.waitUntilExit()
+                then()
+            }
+            RecordingOverlay.beginRegion()
+            DispatchQueue.global().asyncAfter(deadline: .now() + 1.2) {
+                post(.mouseMoved, CGPoint(x: x, y: y))
+                usleep(120_000)
+                post(.leftMouseDown, CGPoint(x: x, y: y))
+                for i in 1...16 {
+                    post(.leftMouseDragged, CGPoint(x: x + w * Double(i) / 16,
+                                                    y: y + h * Double(i) / 16))
+                    usleep(28_000)
+                }
+                post(.leftMouseUp, CGPoint(x: x + w, y: y + h))
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                snap("/tmp/rc1.png") {
+                    // 点「开始录制」：按钮在选区下沿 10pt 处，高 34
+                    let barY = y + h + 27
+                    post(.mouseMoved, CGPoint(x: x + w / 2, y: barY))
+                    usleep(120_000)
+                    post(.leftMouseDown, CGPoint(x: x + w / 2, y: barY))
+                    usleep(60_000)
+                    post(.leftMouseUp, CGPoint(x: x + w / 2, y: barY))
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                        snap("/tmp/rc2.png") {
+                            print("录制中=\(RecordingSession.current != nil)")
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                                RecordingSession.current?.stop()
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
+                                    NSApp.terminate(nil)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-record") {
+            let secs = Double(CommandLine.arguments[safe: i + 1] ?? "") ?? 4
+            let rect = NSRect(x: 300, y: 300, width: 640, height: 360)
+            guard let screen = NSScreen.main else { NSApp.terminate(nil); return }
+            let session = RecordingSession(screen: screen, rect: rect)
+            RecordingSession.current = session
+            session.onFinish = { url in
+                print("录制完成：\(url.path)")
+                let asset = AVURLAsset(url: url)
+                print("时长 \(String(format: "%.2f", CMTimeGetSeconds(asset.duration))) 秒")
+                NSApp.terminate(nil)
+            }
+            session.onError = { msg in
+                print("录制失败：\(msg)")
+                NSApp.terminate(nil)
+            }
+            session.start()
+            DispatchQueue.main.asyncAfter(deadline: .now() + secs) { session.stop() }
+            return
+        }
+        if CommandLine.arguments.contains("--test-recsel") {
+            RecordingOverlay.beginRegion()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                let p = Process()
+                p.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture")
+                p.arguments = ["-x", "/tmp/rs1.png"]
+                try? p.run(); p.waitUntilExit()
+                RecordingOverlay.cleanup()
+                NSApp.terminate(nil)
+            }
             return
         }
         if CommandLine.arguments.contains("--test-ocrflow") {
@@ -935,6 +1064,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(delayItem)
         menu.addItem(.separator())
 
+        addItem(menu, "录制区域", "recordregion", #selector(recordRegion),
+                fn: keyEquivalent(UInt32(Character("r").asciiValue!), [.command, .shift]))
+        addItem(menu, "录制屏幕", "recordscreen", #selector(recordScreen))
+        menu.addItem(.separator())
+
         addItem(menu, "贴图", "pin", #selector(pinClipboard),
                 fn: keyEquivalent(UInt32(NSF3FunctionKey), []))
         addItem(menu, pinToggleTitle, "togglepins", #selector(togglePins),
@@ -1018,6 +1152,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             },
             .init(keyCode: KeyCode.t, modifiers: Mods.cmd | Mods.shift, name: "⇧⌘T") { [weak self] in
                 self?.ocrCapture()
+            },
+            .init(keyCode: KeyCode.r, modifiers: Mods.cmd | Mods.shift, name: "⇧⌘R") { [weak self] in
+                self?.recordRegion()
             }
         ])
         if !HotKeyCenter.shared.failedNames.isEmpty,
@@ -1079,6 +1216,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Settings.hintsEnabled {
             Toast.show("已开启屏幕提示")
         }
+    }
+
+    @objc private func recordRegion() {
+        Log.write("动作：录制区域")
+        RecordingOverlay.beginRegion()
+    }
+
+    @objc private func recordScreen() {
+        Log.write("动作：录制屏幕")
+        RecordingOverlay.beginScreen()
     }
 
     @objc private func ocrCapture() {

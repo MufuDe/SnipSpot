@@ -189,6 +189,7 @@ enum KeyCode {
     static let s: UInt32 = 1
     static let p: UInt32 = 35
     static let t: UInt32 = 17
+    static let r: UInt32 = 15
 }
 
 enum Mods {

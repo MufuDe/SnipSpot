@@ -45,6 +45,13 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         setFrame(newFrame, display: true)
         contentView?.frame = NSRect(origin: .zero, size: NSSize(width: newW, height: newH))
         updateMinimap()
+
+        // 像素不变，只是显示大小变了，所以告诉用户现在的缩放比例
+        let px = image.representations.first?.pixelsWide ?? Int(image.size.width * 2)
+        if px > 0 {
+            let shown = newW * ((screen ?? NSScreen.main)?.backingScaleFactor ?? 2)
+            ZoomBadge.show(percent: Int((shown / CGFloat(px) * 100).rounded()), anchor: frame)
+        }
     }
 
     var debugMinimapFrame: NSRect? { (minimap?.isVisible ?? false) ? minimap?.frame : nil }

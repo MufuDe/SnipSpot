@@ -146,3 +146,95 @@ private final class ToastView: NSView {
                                 withAttributes: attrs)
     }
 }
+/// 缩放百分比小标：跟着缩放动作出现，停手一会儿自己淡出。
+enum ZoomBadge {
+
+    private static var win: ZoomBadgeWindow?
+    private static var timer: Timer?
+
+    /// - Parameter anchor: 正在缩放的那个窗口（屏幕坐标），角标贴在它上沿中间，不会乱飘
+    static func show(percent: Int, anchor: NSRect? = nil) {
+        let text = "\(percent)%"
+        if win == nil { win = ZoomBadgeWindow() }
+        guard let w = win else { return }
+        w.setText(text)
+
+        let size = w.frame.size
+        var p: NSPoint
+        if let a = anchor {
+            p = NSPoint(x: a.midX - size.width / 2, y: a.maxY - size.height - 10)
+        } else {
+            p = NSPoint(x: NSEvent.mouseLocation.x - size.width / 2,
+                        y: NSEvent.mouseLocation.y + 26)
+        }
+        let host = NSScreen.screens.first(where: { $0.frame.intersects(anchor ?? NSRect(x: p.x, y: p.y, width: 1, height: 1)) }) ?? NSScreen.main
+        if let screen = host {
+            p.x = max(screen.frame.minX + 6, min(p.x, screen.frame.maxX - size.width - 6))
+            p.y = max(screen.frame.minY + 6, min(p.y, screen.frame.maxY - size.height - 6))
+        }
+        w.setFrameOrigin(p)
+        w.alphaValue = 1
+        w.orderFrontRegardless()
+
+        timer?.invalidate()
+        timer = Timer.scheduledTimer(withTimeInterval: 1.2, repeats: false) { _ in
+            guard let w = win else { return }
+            NSAnimationContext.runAnimationGroup({ ctx in
+                ctx.duration = 0.25
+                w.animator().alphaValue = 0
+            }, completionHandler: {
+                w.orderOut(nil)
+            })
+        }
+        RunLoop.main.add(timer!, forMode: .common)
+    }
+}
+
+final class ZoomBadgeWindow: NSWindow {
+    private let label = ZoomBadgeView(frame: NSRect(x: 0, y: 0, width: 64, height: 26))
+
+    init() {
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 64, height: 26),
+                   styleMask: .borderless, backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        isOpaque = false
+        backgroundColor = .clear
+        hasShadow = true
+        ignoresMouseEvents = true
+        // 截图覆盖层在屏蔽级别，角标必须比它更高才看得见
+        level = NSWindow.Level(rawValue: Int(CGShieldingWindowLevel()) + 1)
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient]
+        contentView = label
+    }
+
+    func setText(_ t: String) {
+        label.text = t
+        let font = NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold)
+        let w = max(48, (t as NSString).size(withAttributes: [.font: font]).width + 22)
+        setFrame(NSRect(origin: frame.origin, size: NSSize(width: w, height: 26)), display: true)
+        label.frame = NSRect(x: 0, y: 0, width: w, height: 26)
+        label.needsDisplay = true
+    }
+}
+
+final class ZoomBadgeView: NSView {
+    var text = "100%"
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let bg = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 7, yRadius: 7)
+        NSColor(srgbRed: 0.10, green: 0.11, blue: 0.13, alpha: 0.88).setFill()
+        bg.fill()
+        NSColor.white.withAlphaComponent(0.12).setStroke()
+        bg.lineWidth = 1
+        bg.stroke()
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .semibold),
+            .foregroundColor: NSColor.white
+        ]
+        let ts = (text as NSString).size(withAttributes: attrs)
+        (text as NSString).draw(at: NSPoint(x: (bounds.width - ts.width) / 2,
+                                            y: (bounds.height - ts.height) / 2),
+                                withAttributes: attrs)
+    }
+}

@@ -1313,6 +1313,10 @@ final class OverlayView: NSView {
         imageScale = (imageCG.map { CGFloat($0.width) } ?? w) / w
         scaleContent(by: k, pivot: p)
         needsDisplay = true
+        if let px = imageCG?.width, px > 0 {
+            let shown = w * (window?.backingScaleFactor ?? 2)
+            ZoomBadge.show(percent: Int((shown / CGFloat(px) * 100).rounded()), anchor: window?.frame)
+        }
     }
 
     private func scaleContent(by k: CGFloat, pivot p: NSPoint) {

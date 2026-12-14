@@ -305,6 +305,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 55) { t.invalidate(); session.finish() }
             return
         }
+        if CommandLine.arguments.contains("--test-scrollsuggest") {
+            CaptureController.shared.start(mode: .scroll, ignoringDelay: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                for w in NSApp.windows {
+                    guard let v = w.contentView as? OverlayView else { continue }
+                    v.debugSuggest(rect: NSRect(x: 430, y: 300, width: 520, height: 330))
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 20) { NSApp.terminate(nil) }
+            return
+        }
         if CommandLine.arguments.contains("--test-scrollselect") {
             CaptureController.shared.start(mode: .scroll, ignoringDelay: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {

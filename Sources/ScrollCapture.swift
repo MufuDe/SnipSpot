@@ -54,32 +54,104 @@ final class ScrollSession {
 
     /// 读光标处滚动区域的纵向滚动条比例（0~1），用来探明应用一次滚轮事件到底滚了多少
     static func scrollFraction(at p: NSPoint) -> Double? {
+        // 1) 直接命中测试（没有覆盖层挡着时最快、最准）
+        if let v = fractionByHitTest(at: p) { return v }
+        // 2) 覆盖层是全屏的，AX 命中会返回我们自己；这时按“点下面那一层是哪个窗口”去找
+        return fractionByWindowScan(at: p)
+    }
+
+    private static func valueOfVerticalBar(in el: AXUIElement, depth: Int) -> Double? {
+        var barRef: CFTypeRef?
+        if AXUIElementCopyAttributeValue(el, kAXVerticalScrollBarAttribute as CFString,
+                                         &barRef) == .success, let bar = barRef {
+            var vRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(bar as! AXUIElement,
+                                             kAXValueAttribute as CFString, &vRef) == .success,
+               let v = vRef as? NSNumber {
+                return v.doubleValue
+            }
+        }
+        return nil
+    }
+
+    private static func fractionByHitTest(at p: NSPoint) -> Double? {
         let sys = AXUIElementCreateSystemWide()
         var el: AXUIElement?
         guard AXUIElementCopyElementAtPosition(sys, Float(p.x), Float(p.y), &el) == .success,
               let start = el else { return nil }
+        var pid: pid_t = 0
+        AXUIElementGetPid(start, &pid)
+        if pid == getpid() { return nil }   // 命中到我们自己的覆盖层，交给窗口扫描
         var cur = start
         for _ in 0..<12 {
             var roleRef: CFTypeRef?
             AXUIElementCopyAttributeValue(cur, kAXRoleAttribute as CFString, &roleRef)
-            let role = (roleRef as? String) ?? ""
-            if role == "AXScrollArea" {
-                var barRef: CFTypeRef?
-                if AXUIElementCopyAttributeValue(cur, kAXVerticalScrollBarAttribute as CFString,
-                                                 &barRef) == .success, let bar = barRef {
-                    var vRef: CFTypeRef?
-                    if AXUIElementCopyAttributeValue(bar as! AXUIElement,
-                                                     kAXValueAttribute as CFString, &vRef) == .success,
-                       let v = vRef as? NSNumber {
-                        return v.doubleValue
-                    }
-                }
+            if (roleRef as? String) == "AXScrollArea", let v = valueOfVerticalBar(in: cur, depth: 0) {
+                return v
             }
             var parentRef: CFTypeRef?
             if AXUIElementCopyAttributeValue(cur, kAXParentAttribute as CFString, &parentRef) == .success,
                let par = parentRef {
                 cur = par as! AXUIElement
             } else { break }
+        }
+        return nil
+    }
+
+    /// 点下面那一层是哪个 App 的哪个窗口，直接从那个窗口的 AX 树里找滚动区域
+    private static func fractionByWindowScan(at p: NSPoint) -> Double? {
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return nil }
+        for info in list {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+            guard let pidN = info[kCGWindowOwnerPID as String] as? Int32, pidN != getpid() else { continue }
+            guard let b = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  let x = b["X"], let y = b["Y"], let w = b["Width"], let h = b["Height"] else { continue }
+            guard x <= p.x, p.x <= x + w, y <= p.y, p.y <= y + h else { continue }
+            let app = AXUIElementCreateApplication(pidN)
+            AXUIElementSetMessagingTimeout(app, 0.5)
+            var winsRef: CFTypeRef?
+            guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &winsRef) == .success,
+                  let wins = winsRef as? [AXUIElement] else { continue }
+            // 找到和这个窗口位置尺寸对得上的 AX 窗口
+            for win in wins {
+                var posRef: CFTypeRef?, sizeRef: CFTypeRef?
+                AXUIElementCopyAttributeValue(win, kAXPositionAttribute as CFString, &posRef)
+                AXUIElementCopyAttributeValue(win, kAXSizeAttribute as CFString, &sizeRef)
+                var pos = CGPoint.zero, size = CGSize.zero
+                if let posRef { AXValueGetValue(posRef as! AXValue, .cgPoint, &pos) }
+                if let sizeRef { AXValueGetValue(sizeRef as! AXValue, .cgSize, &size) }
+                guard abs(pos.x - x) < 6, abs(pos.y - y) < 6, abs(size.width - w) < 6 else { continue }
+                if let v = firstScrollAreaValue(in: win, at: p, budget: 600) { return v }
+                // 这个窗口里没滚动区域，继续看下一个（可能是别的 App 的窗口）
+            }
+        }
+        return nil
+    }
+
+    private static func firstScrollAreaValue(in el: AXUIElement, at p: NSPoint, budget: Int) -> Double? {
+        var left = budget
+        var stack: [AXUIElement] = [el]
+        while let cur = stack.popLast(), left > 0 {
+            left -= 1
+            var roleRef: CFTypeRef?
+            AXUIElementCopyAttributeValue(cur, kAXRoleAttribute as CFString, &roleRef)
+            if (roleRef as? String) == "AXScrollArea" {
+                var posRef: CFTypeRef?, sizeRef: CFTypeRef?
+                AXUIElementCopyAttributeValue(cur, kAXPositionAttribute as CFString, &posRef)
+                AXUIElementCopyAttributeValue(cur, kAXSizeAttribute as CFString, &sizeRef)
+                var pos = CGPoint.zero, size = CGSize.zero
+                if let posRef { AXValueGetValue(posRef as! AXValue, .cgPoint, &pos) }
+                if let sizeRef { AXValueGetValue(sizeRef as! AXValue, .cgSize, &size) }
+                let inside = pos.x <= p.x && p.x <= pos.x + size.width
+                    && pos.y <= p.y && p.y <= pos.y + size.height
+                if inside, let v = valueOfVerticalBar(in: cur, depth: 0) { return v }
+            }
+            var kidsRef: CFTypeRef?
+            if AXUIElementCopyAttributeValue(cur, kAXChildrenAttribute as CFString, &kidsRef) == .success,
+               let kids = kidsRef as? [AXUIElement] {
+                stack.append(contentsOf: kids)
+            }
         }
         return nil
     }
@@ -172,17 +244,38 @@ final class ScrollSession {
         }
         // 除了图像比对，再读一次滚动条比例：纯文本/表格这种周期性内容光靠图像会有歧义
         var dFrac = 0.0
+        var fracNow = 0.0
         if let frac = ScrollSession.scrollFraction(at: anchorPoint) {
             if let pf = prevFraction { dFrac = frac - pf }
             prevFraction = frac
+            fracNow = frac
         }
         let dImage = shift(prev: prevGray, cur: f.gray)
         let conf = dImage.map { ScrollSession.shiftConfidence(prev: prevGray, cur: f.gray,
                                                               width: width, height: height, d: $0) } ?? -1
 
         let limit = Int(Double(height) * 0.92)
+        // 这一轮理论上应该滚了多少像素（滚轮是 pixel 单位，图像是 Retina 像素，要乘 scale）
+        let expected = Double(scrollAmount) * Double(scale)
+        // 图像法在等距文本上会稳定地“锁定成一行高”（比如 32），这种值必须否掉，
+        // 判断标准就是它跟这一轮实际发出去的滚轮量对不上
+        var imageTrusted = (dImage ?? 0) > 2 && conf > 0.55
+        // 只有在“还有滚动条比例这条后路”时才否掉图像结果，否则宁可留着图像信号
+        if imageTrusted, dFrac > 1e-6, expected > 80, let di = dImage,
+           abs(Double(di) - expected) > expected * 0.4 {
+            imageTrusted = false
+        }
+        // 纯文本这类图像永远认不出来的内容，标定一次都不可能发生：
+        // 用“这一轮我发了多少滚轮 + 滚动条走了多少比例”直接反推每 1.0 比例对应多少像素。
+        // 只在文档没滚到底（<0.85）时做，避免到最后一段被夹住算出离谱的常数。
+        if !imageTrusted, pixelsPerFraction <= 0, dFrac > 1e-4, fracNow < 0.85, scrollAmount > 0 {
+            let per = Double(scrollAmount) * Double(scale) / dFrac
+            if per > 500, per < 400_000 {
+                pixelsPerFraction = per
+                fractionCalibrations = 1
+            }
+        }
         var d = 0
-        let imageTrusted = (dImage ?? 0) > 2 && conf > 0.55
         if imageTrusted, let di = dImage {
             d = di
             if dFrac > 1e-5 {
@@ -198,7 +291,6 @@ final class ScrollSession {
             // 图像认不出来（纯文本这种内容重复的）时，用"滚动条走了多少"折算像素。
             // 标定还没稳的时候，要求它和"这轮发出去的滚轮量"对得上，避免读到别的滚动条
             let cand = Int((dFrac * pixelsPerFraction).rounded())
-            let expected = Double(scrollAmount) * Double(scale)
             let plausible = fractionCalibrations >= 2
                 || (expected > 0 && abs(Double(cand) - expected) <= expected * 0.25)
             if cand > 2, cand <= limit, plausible {

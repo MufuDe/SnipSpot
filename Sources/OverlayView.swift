@@ -51,6 +51,11 @@ final class OverlayView: NSView {
     private var countdownLeft = 0
     /// 滚动捕获进行中：这一层只当遮罩用，不响应任何操作
     private var scrollRunning = false
+    /// 用户自己框出来的区域（切到“建议窗口”后 selRect 会变成窗口，这里留底）
+    private var ownRect: NSRect = .zero
+    /// 松手后自动识别出的、和选区最贴合的窗口
+    private var suggestRect: NSRect?
+    private var usingSuggestion = false
 
     // 编辑已有贴图（在贴图上按空格进入）
     weak var editTarget: PinWindow?
@@ -199,12 +204,36 @@ final class OverlayView: NSView {
             FileHandle.standardError.write("win=\(event.locationInWindow) view=\(p) bounds=\(bounds) screen=\(String(describing: window?.frame)) scale=\(shot.scale)\n".data(using: .utf8)!)
         }
         if mode == .selecting { needsDisplay = true }
+        // 松手后：鼠标移进建议的窗口就用窗口，移回自己框的范围就用自己框的
+        if mode == .selecting, scrollOnRelease, suggestRect != nil, countdownLeft > 0 {
+            if let sug = suggestRect, sug.insetBy(dx: -1, dy: -1).contains(p) {
+                if !usingSuggestion {
+                    usingSuggestion = true
+                    selRect = sug
+                    restartCountdown()
+                    needsDisplay = true
+                }
+            } else if ownRect.width > 3, ownRect.insetBy(dx: -1, dy: -1).contains(p) {
+                if usingSuggestion {
+                    usingSuggestion = false
+                    selRect = ownRect
+                    restartCountdown()
+                    needsDisplay = true
+                }
+            }
+        }
     }
 
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
-        cancelCountdown()
         dragPoint = p
+        // 滚动捕获待开始状态：单击框内就直接开跑（用当前生效的那个框）
+        if mode == .selecting, scrollOnRelease, suggestRect != nil, countdownLeft > 0,
+           selRect.width > 3, selRect.insetBy(dx: -1, dy: -1).contains(p) {
+            startScrollNow()
+            return
+        }
+        cancelCountdown()
 
         if mode == .editing {
             if sizeEditor != nil { commitSizeEdit() }
@@ -353,6 +382,9 @@ final class OverlayView: NSView {
         if selRect.width > 3, selRect.height > 3, scrollOnRelease {
             // 停在“已选好区域”的状态：周围保持压暗遮罩，
             // 用户不动就 3 秒后自动开始，也可以回车/双击立刻开始
+            ownRect = selRect
+            usingSuggestion = false
+            suggestRect = suggestedWindowRect(for: selRect)
             scheduleCountdown()
             needsDisplay = true
             return
@@ -393,6 +425,41 @@ final class OverlayView: NSView {
         needsDisplay = true
     }
 
+    /// 切换“自己的框 / 建议的窗口”时重新给一次倒计时，别让人刚移过去就被抓走
+    private func restartCountdown() {
+        cancelCountdown()
+        scheduleCountdown()
+    }
+
+    /// 找出和选区最贴合的窗口（同一块屏上、层级 0、面积够大、覆盖选区的比例最高）
+    private func suggestedWindowRect(for rect: NSRect) -> NSRect? {
+        let screen = shot.screen
+        let H = NSScreen.screens.first?.frame.maxY ?? screen.frame.maxY
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements],
+                                                    kCGNullWindowID) as? [[String: Any]] else { return nil }
+        var best: (rect: NSRect, cover: CGFloat)?
+        for info in list {
+            guard let layer = info[kCGWindowLayer as String] as? Int, layer == 0 else { continue }
+            if let pid = info[kCGWindowOwnerPID as String] as? Int32, pid == getpid() { continue }
+            if let alpha = info[kCGWindowAlpha as String] as? Double, alpha < 0.1 { continue }
+            guard let b = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  let x = b["X"], let y = b["Y"], let w = b["Width"], let h = b["Height"],
+                  w > 80, h > 80 else { continue }
+            // CG 全局坐标（左上原点）→ 本视图坐标（flipped）
+            let vx = x - screen.frame.minX
+            let vy = screen.frame.maxY - (H - y)
+            let vr = NSRect(x: vx, y: vy, width: w, height: h).insetBy(dx: 1, dy: 1)
+            guard vr.intersects(rect) else { continue }
+            let inter = vr.intersection(rect)
+            let cover = (inter.width * inter.height) / max(1, rect.width * rect.height)
+            guard cover > 0.6 else { continue }
+            // 和选区几乎重合就没意义，别画两个一模一样的框
+            if abs(vr.width - rect.width) < 6, abs(vr.height - rect.height) < 6 { continue }
+            if best == nil || cover > best!.cover { best = (vr, cover) }
+        }
+        return best?.rect
+    }
+
     private func cancelCountdown() {
         countdownTimer?.invalidate()
         countdownTimer = nil
@@ -402,11 +469,32 @@ final class OverlayView: NSView {
     private func startScrollNow() {
         cancelCountdown()
         guard selRect.width > 3, selRect.height > 3 else { return }
+        let rect = selRect
+        let wasUsingSuggestion = usingSuggestion
         enterScrollRunning()
-        controller.startScroll(viewRect: selRect, screen: shot.screen)
+        // 关键：先把倒计时/建议框从画面上抹掉再抓第一帧，
+        // 否则最后那个数字会被拼进长图（用户看到的 “1” 就是这个问题）
+        window?.displayIfNeeded()
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.20) { [weak self] in
+            guard let self else { return }
+            self.controller.startScroll(viewRect: rect, screen: self.shot.screen)
+            _ = wasUsingSuggestion
+        }
     }
 
     func debugStartCountdown() { scheduleCountdown() }
+
+    /// 调试：模拟“拖完松手”，看窗口建议框长什么样
+    func debugSuggest(rect: NSRect) {
+        selRect = rect
+        ownRect = rect
+        usingSuggestion = false
+        suggestRect = suggestedWindowRect(for: rect)
+        scheduleCountdown()
+        needsDisplay = true
+        let desc = suggestRect.map { "\($0)" } ?? "无"
+        FileHandle.standardError.write("建议窗口：\(desc)\n".data(using: .utf8)!)
+    }
 
     func debugScrollRunning(_ rect: NSRect) {
         selRect = rect
@@ -793,6 +881,7 @@ final class OverlayView: NSView {
         }
 
         drawSelectionFrame()
+        drawSuggestionFrame()
 
         if scrollOnRelease, countdownLeft > 0, selRect.width > 3 {
             drawCountdownBadge()
@@ -805,6 +894,41 @@ final class OverlayView: NSView {
             drawHint()
         }
         drawMagnifier()
+    }
+
+    /// 滚动捕获松手后：把“识别到的窗口”用虚线框出来，
+    /// 鼠标移进来点一下就用整个窗口，移回自己框的范围就还是用自己框的
+    private func drawSuggestionFrame() {
+        guard scrollOnRelease, countdownLeft > 0, let sug = suggestRect else { return }
+        let target: NSRect
+        let label: String
+        if usingSuggestion {
+            // 当前生效的是窗口，把自己原来的框用虚线标出来提示可以退回去
+            guard ownRect.width > 3 else { return }
+            target = ownRect
+            label = "你框的区域 · 移回这里就用它"
+        } else {
+            target = sug
+            label = "识别到窗口 \(Int(sug.width)) × \(Int(sug.height)) · 移进来点一下用整个窗口"
+        }
+        let path = NSBezierPath(roundedRect: target.insetBy(dx: -1, dy: -1), xRadius: 3, yRadius: 3)
+        path.lineWidth = 1.4
+        path.setLineDash([6, 4], count: 2, phase: 0)
+        (usingSuggestion ? NSColor.white.withAlphaComponent(0.85) : NSColor.systemTeal)
+            .withAlphaComponent(usingSuggestion ? 0.85 : 0.95).setStroke()
+        path.stroke()
+
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+            .foregroundColor: NSColor.white
+        ]
+        let ts = (label as NSString).size(withAttributes: attrs)
+        var ly = target.maxY + 6
+        if ly + ts.height + 8 > bounds.maxY { ly = target.maxY - ts.height - 10 }
+        let bg = NSRect(x: target.minX, y: ly - 3, width: ts.width + 14, height: ts.height + 6)
+        NSColor.black.withAlphaComponent(0.62).setFill()
+        NSBezierPath(roundedRect: bg, xRadius: 5, yRadius: 5).fill()
+        (label as NSString).draw(at: NSPoint(x: bg.minX + 7, y: ly), withAttributes: attrs)
     }
 
     /// 滚动截图进行中：窗口透明，选区内直接透出真实屏幕（内容自己在滚），

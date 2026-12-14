@@ -8,6 +8,9 @@ final class PinWindow: NSWindow, NSWindowDelegate {
 
     private(set) var image: NSImage
     let groupIndex: Int
+    private var minimap: PinMinimapWindow?
+    /// 贴图被整体隐藏/换组时，缩略图也得跟着藏
+    var minimapAllowed = true
 
     var isSelected = false {
         didSet { contentView?.needsDisplay = true }
@@ -19,6 +22,49 @@ final class PinWindow: NSWindow, NSWindowDelegate {
             PinWindow.selected = self
         }
         isSelected = true
+    }
+
+    /// 以光标所在位置为锚点缩放：光标下面那块画面不动
+    func zoom(by factor: CGFloat, anchorInView p: NSPoint) {
+        let old = frame
+        guard old.width > 1, old.height > 1 else { return }
+        let screenW = (screen ?? NSScreen.main)?.frame.width ?? old.width
+        let maxW = max(screenW * 2.5, image.size.width * 2)
+        var newW = old.width * factor
+        newW = min(maxW, max(60, newW))
+        let k = newW / old.width
+        let newH = old.height * k
+        // PinView 是 flipped：p.y 从上往下量
+        let fx = min(1, max(0, p.x / old.width))
+        let fy = min(1, max(0, p.y / old.height))
+        let anchorX = old.minX + fx * old.width
+        let anchorY = old.maxY - fy * old.height
+        let newFrame = NSRect(x: anchorX - fx * newW,
+                              y: anchorY - (1 - fy) * newH,
+                              width: newW, height: newH)
+        setFrame(newFrame, display: true)
+        contentView?.frame = NSRect(origin: .zero, size: NSSize(width: newW, height: newH))
+        updateMinimap()
+    }
+
+    var debugMinimapFrame: NSRect? { (minimap?.isVisible ?? false) ? minimap?.frame : nil }
+    func debugZoom(_ factor: CGFloat) {
+        zoom(by: factor, anchorInView: NSPoint(x: frame.width * 0.5, y: frame.height * 0.15))
+    }
+
+    /// 放大到超出屏幕时，在贴图旁边挂一张缩略图，标出当前能看到的范围
+    func updateMinimap() {
+        guard minimapAllowed else { minimap?.orderOut(nil); return }
+        guard let scr = screen ?? NSScreen.main else { return }
+        let vf = scr.visibleFrame
+        let oversized = frame.width > vf.width - 2 || frame.height > vf.height - 2
+        if !oversized {
+            minimap?.orderOut(nil)
+            return
+        }
+        if minimap == nil { minimap = PinMinimapWindow(image: image) }
+        minimap?.update(image: image, pinFrame: frame, screen: scr)
+        minimap?.orderFront(nil)
     }
 
     /// 重新编辑后替换内容：保持左上角不动，尺寸跟着新画面走
@@ -34,6 +80,7 @@ final class PinWindow: NSWindow, NSWindowDelegate {
                      display: true)
             contentView?.frame = NSRect(origin: .zero, size: size)
         }
+        updateMinimap()
     }
 
     init(image: NSImage, origin: NSPoint, group: Int, screen: NSScreen? = nil) {
@@ -75,7 +122,13 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         }
     }
 
+    func windowDidMove(_ notification: Notification) {
+        updateMinimap()
+    }
+
     func windowWillClose(_ notification: Notification) {
+        minimap?.orderOut(nil)
+        minimap = nil
         PinWindow.all.removeAll { $0 === self }
     }
 }
@@ -128,16 +181,16 @@ final class PinView: NSView {
     }
 
     override func scrollWheel(with event: NSEvent) {
-        guard let w = window else { return }
-        let delta = event.scrollingDeltaY
-        guard abs(delta) > 0.1 else { return }
-        let factor = 1 + delta * 0.02
-        var frame = w.frame
-        let newW = max(40, frame.width * factor)
-        let newH = max(40, frame.height * factor)
-        frame.size = NSSize(width: newW, height: newH)
-        w.setFrame(frame, display: true)
-        w.contentView?.frame = NSRect(origin: .zero, size: frame.size)
+        guard let w = window as? PinWindow else { return }
+        let raw = event.hasPreciseScrollingDeltas ? event.scrollingDeltaY : event.scrollingDeltaY * 3
+        guard abs(raw) > 0.01 else { return }
+        // 鼠标在图上，就以鼠标箭头为中心缩放
+        w.zoom(by: 1 + raw * 0.012, anchorInView: convert(event.locationInWindow, from: nil))
+    }
+
+    override func magnify(with event: NSEvent) {
+        guard let w = window as? PinWindow else { return }
+        w.zoom(by: 1 + event.magnification, anchorInView: convert(event.locationInWindow, from: nil))
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -236,7 +289,9 @@ enum PinManager {
     static func toggleAll() -> Bool {
         pinsHidden.toggle()
         for pin in PinWindow.all {
+            pin.minimapAllowed = !pinsHidden
             if pinsHidden { pin.orderOut(nil) } else { pin.orderFront(nil) }
+            pin.updateMinimap()
         }
         return pinsHidden
     }
@@ -247,11 +302,13 @@ enum PinManager {
         currentGroup = (currentGroup + 1) % groupCount
         pinsHidden = false
         for pin in PinWindow.all {
+            pin.minimapAllowed = (pin.groupIndex == currentGroup)
             if pin.groupIndex == currentGroup {
                 pin.orderFront(nil)
             } else {
                 pin.orderOut(nil)
             }
+            pin.updateMinimap()
         }
         return currentGroup
     }
@@ -293,5 +350,93 @@ enum PinManager {
                         options: [.usesLineFragmentOrigin, .usesFontLeading])
         img.unlockFocus()
         return img
+    }
+}
+/// 贴图放大到超出屏幕时，贴在它旁边的小缩略图（只负责显示当前位置）
+final class PinMinimapWindow: NSWindow {
+
+    private let mview: PinMinimapView
+
+    init(image: NSImage) {
+        mview = PinMinimapView(image: image)
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 110, height: 160),
+                   styleMask: .borderless, backing: .buffered, defer: false)
+        isReleasedWhenClosed = false
+        // 本机上非不透明的无边框窗口不会被合成，必须给个不透明底色
+        isOpaque = true
+        backgroundColor = NSColor(calibratedWhite: 0.07, alpha: 1)
+        hasShadow = true
+        level = .floating
+        ignoresMouseEvents = true
+        collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .stationary]
+        contentView = mview
+    }
+
+    override var canBecomeKey: Bool { false }
+    override var canBecomeMain: Bool { false }
+
+    func update(image: NSImage, pinFrame: NSRect, screen: NSScreen) {
+        mview.image = image
+        let pad: CGFloat = 6
+        let aspect = image.size.width / max(1, image.size.height)
+        var h = min(screen.visibleFrame.height * 0.34, 200)
+        var w = h * aspect
+        let maxW: CGFloat = 120
+        if w > maxW { w = maxW; h = max(1, w / aspect) }
+        let size = NSSize(width: w + pad * 2, height: h + pad * 2)
+        mview.frame = NSRect(origin: .zero, size: size)
+
+        // 当前能看到的范围（屏幕可视区与贴图的交集），换算成 0~1 的比例，y 从上往下
+        let vis = pinFrame.intersection(screen.visibleFrame)
+        if vis.isEmpty || pinFrame.width <= 0 || pinFrame.height <= 0 {
+            mview.fraction = NSRect(x: 0, y: 0, width: 1, height: 1)
+        } else {
+            mview.fraction = NSRect(x: (vis.minX - pinFrame.minX) / pinFrame.width,
+                                    y: (pinFrame.maxY - vis.maxY) / pinFrame.height,
+                                    width: vis.width / pinFrame.width,
+                                    height: vis.height / pinFrame.height)
+        }
+
+        let vf = screen.visibleFrame
+        var x = pinFrame.maxX + 10
+        if x + size.width > vf.maxX { x = pinFrame.minX - size.width - 10 }
+        x = min(max(vf.minX + 8, x), vf.maxX - size.width - 8)
+        var y = pinFrame.midY - size.height / 2
+        y = min(max(vf.minY + 8, y), vf.maxY - size.height - 8)
+        setFrame(NSRect(x: x, y: y, width: size.width, height: size.height), display: true)
+        mview.needsDisplay = true
+    }
+}
+
+final class PinMinimapView: NSView {
+
+    var image: NSImage
+    /// 可见范围在整图里的比例（0~1，原点在左上）
+    var fraction: NSRect = NSRect(x: 0, y: 0, width: 1, height: 1)
+
+    init(image: NSImage) {
+        self.image = image
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+    override var isOpaque: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        NSColor(calibratedWhite: 0.07, alpha: 1).setFill()
+        bounds.fill()
+        let c = bounds.insetBy(dx: 6, dy: 6)
+        guard c.width > 2, c.height > 2 else { return }
+        ImageDraw.upright(image, in: c)
+        let r = NSRect(x: c.minX + fraction.minX * c.width,
+                       y: c.minY + fraction.minY * c.height,
+                       width: max(3, fraction.width * c.width),
+                       height: max(3, fraction.height * c.height))
+        NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
+        let p = NSBezierPath(rect: r)
+        p.lineWidth = 1.5
+        p.stroke()
     }
 }

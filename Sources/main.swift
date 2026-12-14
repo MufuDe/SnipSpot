@@ -239,22 +239,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
         if CommandLine.arguments.contains("--test-scrollselect") {
-            CaptureController.shared.start(mode: .scroll)
+            CaptureController.shared.start(mode: .scroll, ignoringDelay: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
                 for w in NSApp.windows {
                     guard let v = w.contentView as? OverlayView else { continue }
                     v.debugScrollSelect(NSRect(x: 400, y: 260, width: 600, height: 400))
                     v.debugStartCountdown()
-                    print("滚动框选完成：选区=\(v.selRect)，已开始 3 秒倒计时")
+                    print("滚动框选完成：选区=\(v.selRect)，开始倒计时（延时设置=\(Settings.captureDelay) 秒）")
                     DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                        print("倒计时 2 秒时，滚动会话已存在=\(ScrollSession.current != nil)")
+                        print("2 秒时，滚动会话已存在=\(ScrollSession.current != nil)（应为 false）")
                     }
                     DispatchQueue.main.asyncAfter(deadline: .now() + 4.0) {
-                        print("倒计时 4 秒后，滚动会话已存在=\(ScrollSession.current != nil)")
+                        print("4 秒时，滚动会话已存在=\(ScrollSession.current != nil)（延时 5 秒时应为 false）")
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 6.5) {
+                        print("6.5 秒时，滚动会话已存在=\(ScrollSession.current != nil)（应为 true）")
                     }
                 }
             }
-            DispatchQueue.main.asyncAfter(deadline: .now() + 12) { NSApp.terminate(nil) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 10) { NSApp.terminate(nil) }
             return
         }
         if CommandLine.arguments.contains("--test-scrollrunning") {
@@ -274,6 +277,65 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.asyncAfter(deadline: .now() + 14) { NSApp.terminate(nil) }
             return
         }
+        if CommandLine.arguments.contains("--test-zoom") {
+            let w = 900, h = 3600
+            let img = NSImage(size: NSSize(width: CGFloat(w) / 2, height: CGFloat(h) / 2))
+            img.lockFocus()
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: CGFloat(w) / 2, height: CGFloat(h) / 2).fill()
+            for i in 0..<30 {
+                ("缩放测试第 \(i + 1) 行 · ABC 0123456789" as NSString).draw(
+                    at: NSPoint(x: 20, y: CGFloat(h) / 2 - 40 - CGFloat(i) * 56),
+                    withAttributes: [.font: NSFont.systemFont(ofSize: 24),
+                                     .foregroundColor: NSColor.black])
+            }
+            img.unlockFocus()
+            func snap(_ path: String) {
+                if let cg = CGDisplayCreateImage(CGMainDisplayID()),
+                   let d = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+                    try? d.write(to: URL(fileURLWithPath: path))
+                    print("已截图 \(path) \(cg.width)x\(cg.height)")
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                CaptureController.shared.editImage(img, on: NSScreen.main!)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                guard let v = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first else {
+                    print("编辑器没打开"); NSApp.terminate(nil); return
+                }
+                let before = v.debugImageRect
+                let anchor = NSPoint(x: before.midX, y: before.minY + before.height * 0.2)
+                v.debugZoom(3.0, at: anchor)
+                print("编辑器 imageRect \(before) → \(v.debugImageRect)")
+                print("缩放锚点 \(anchor) 缩略图可见=\(v.debugMinimapVisible) panel=\(v.debugMinimap.0)")
+                // 锚点那一块应该还在原地：比较锚点相对图的位置
+                print("锚点处图像比例 x=\((anchor.x - v.debugImageRect.minX) / v.debugImageRect.width) y=\((anchor.y - v.debugImageRect.minY) / v.debugImageRect.height)")
+                print("缩放前比例 x=\((anchor.x - before.minX) / before.width) y=\((anchor.y - before.minY) / before.height)")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
+                snap("/tmp/zoom_editor.png")
+                for win in NSApp.windows where win.contentView is OverlayView { win.orderOut(nil); win.close() }
+                let screen = NSScreen.main!
+                PinManager.pin(image: img,
+                               at: NSPoint(x: screen.frame.midX - 120, y: screen.frame.minY + 160),
+                               screen: screen)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.4) {
+                guard let pin = PinWindow.all.last else { print("贴图没出来"); NSApp.terminate(nil); return }
+                let before = pin.frame
+                pin.debugZoom(1.8)
+                pin.debugZoom(1.8)
+                print("贴图 frame \(before) → \(pin.frame)")
+                print("贴图缩略图=\(String(describing: pin.debugMinimapFrame))")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4.2) {
+                snap("/tmp/zoom_pin.png")
+                NSApp.terminate(nil)
+            }
+            return
+        }
+
         if CommandLine.arguments.contains("--test-imageeditor") {
             let w = 900, h = 2600
             let img = NSImage(size: NSSize(width: CGFloat(w) / 2, height: CGFloat(h) / 2))
@@ -573,8 +635,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     : "开启辅助功能权限（自动滚动需要）…",
                 "scrollax", #selector(openAccessibility))
 
-        let delayItem = NSMenuItem(title: "延时捕获", action: nil, keyEquivalent: "")
+        // 这个延时同时是"滚动捕获"松手后开始滚的等待时间，标题里写清楚，免得以为是两个开关
+        let delayItem = NSMenuItem(title: "延时捕获 / 滚动捕获延时", action: nil, keyEquivalent: "")
         delayMenu = NSMenu()
+        let delayHint = NSMenuItem(title: "截屏前的等待时间；滚动捕获框完也按这个时间倒计时", action: nil, keyEquivalent: "")
+        delayHint.isEnabled = false
+        delayHint.tag = -1
+        delayMenu.addItem(delayHint)
+        delayMenu.addItem(.separator())
         for secs in [0, 3, 5, 10, 30] {
             let it = NSMenuItem(title: secs == 0 ? "无" : "\(secs) 秒",
                                 action: #selector(setDelay(_:)), keyEquivalent: "")
@@ -631,7 +699,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuRefs["clearhistory"]?.title = "清空截屏历史（\(History.count()) 张）"
         menuRefs["disablehotkeys"]?.state = hotKeysEnabled ? .off : .on
         menuRefs["hints"]?.state = Settings.hintsEnabled ? .on : .off
-        for item in delayMenu.items {
+        for item in delayMenu.items where item.isEnabled && !item.isSeparatorItem {
             item.state = (item.tag == Settings.captureDelay) ? .on : .off
         }
         refreshRecentMenu()
@@ -746,14 +814,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func scrollCapture() {
         Log.write("动作：滚动捕获")
-        CaptureController.shared.start(mode: .scroll)
+        // 延时交给"框完之后的倒计时"，这里不再重复等一遍
+        CaptureController.shared.start(mode: .scroll, ignoringDelay: true)
     }
 
     @objc private func setDelay(_ sender: NSMenuItem) {
         Settings.captureDelay = sender.tag
         Log.write("动作：延时捕获 → \(sender.tag) 秒")
         refreshMenu()
-        Toast.show(sender.tag == 0 ? "已关闭延时" : "延时 \(sender.tag) 秒")
+        Toast.show(sender.tag == 0
+                   ? "已关闭延时（滚动捕获默认等 3 秒）"
+                   : "延时 \(sender.tag) 秒：截屏前会等这么久，滚动捕获也按这个时间等")
     }
 
     @objc private func openRecent(_ sender: NSMenuItem) {

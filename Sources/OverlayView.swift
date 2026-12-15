@@ -333,6 +333,7 @@ final class OverlayView: NSView {
             }
             if selRect.contains(p) {
                 if tool == .text { beginTextInput(at: p); return }
+                if tool == .number { placeNumber(at: p); return }
                 if !annotations.isEmpty, event.modifierFlags.contains(.command) { return }
                 drafting = Annotation(kind: tool, start: p, end: p,
                                       points: [p], text: "",
@@ -938,6 +939,24 @@ final class OverlayView: NSView {
         case .pin: commitPin()
         case .close: controller.cancel()
         }
+    }
+
+    // MARK: - 序号标记
+
+    private func placeNumber(at p: NSPoint) {
+        let n = annotations.filter { $0.kind == .number }.count + 1
+        var a = Annotation(kind: .number, start: p, end: p)
+        a.number = n
+        a.color = Palette.colors[colorIndex]
+        a.width = lineWidth
+        annotations.append(a)
+        needsDisplay = true
+    }
+
+    /// 调试：一次性放三个序号
+    func debugNumbers() {
+        let base = NSPoint(x: selRect.minX + 60, y: selRect.minY + 60)
+        for i in 0..<3 { placeNumber(at: NSPoint(x: base.x + CGFloat(i) * 46, y: base.y)) }
     }
 
     // MARK: - 文字

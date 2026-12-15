@@ -13,6 +13,8 @@ final class CaptureController {
     static let shared = CaptureController()
 
     private var windows: [OverlayWindow] = []
+    /// 调试用：当前覆盖层
+    var overlayView: OverlayView? { windows.first?.contentView as? OverlayView }
     private var active = false
     private var cursorPushed = false
     private var mode: CaptureMode = .normal

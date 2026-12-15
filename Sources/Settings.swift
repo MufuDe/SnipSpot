@@ -40,6 +40,38 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "pinShadow") }
     }
 
+    /// 菜单栏里被用户关掉的项（有快捷键的项永远显示，不参与这个集合）
+    static var hiddenMenuItems: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: "hiddenMenuItems") ?? []) }
+        set { UserDefaults.standard.set(Array(newValue).sorted(), forKey: "hiddenMenuItems") }
+    }
+
+    /// 这一项现在该不该出现在菜单里
+    static func isMenuVisible(_ id: String) -> Bool {
+        if let item = MenuCatalog.item(id), item.shortcut != nil { return true }
+        return !hiddenMenuItems.contains(id)
+    }
+
+    static func setMenuVisible(_ id: String, _ visible: Bool) {
+        if let item = MenuCatalog.item(id), item.shortcut != nil { return }
+        var set = hiddenMenuItems
+        if visible { set.remove(id) } else { set.insert(id) }
+        hiddenMenuItems = set
+    }
+
+    /// 整组开关
+    static func setSectionVisible(_ key: String, _ visible: Bool) {
+        guard let section = MenuCatalog.sections.first(where: { $0.key == key }) else { return }
+        for item in section.items where item.shortcut == nil {
+            setMenuVisible(item.id, visible)
+        }
+    }
+
+    static func isSectionVisible(_ key: String) -> Bool {
+        guard let section = MenuCatalog.sections.first(where: { $0.key == key }) else { return true }
+        return section.items.filter { $0.shortcut == nil }.allSatisfy { isMenuVisible($0.id) }
+    }
+
     /// 上一次框选的区域（屏幕坐标，Cocoa 左下原点）
     static var lastRegion: [String: CGFloat]? {
         get { UserDefaults.standard.dictionary(forKey: "lastRegion") as? [String: CGFloat] }

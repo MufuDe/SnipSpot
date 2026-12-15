@@ -79,6 +79,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AppDelegate.strong = self
         History.prune()
         buildMenu()
+        NotificationCenter.default.addObserver(forName: SettingsWindowController.changed,
+                                              object: nil, queue: .main) { [weak self] _ in
+            self?.buildMenu()
+        }
         registerHotKeys()
         Log.write("启动；快捷键通道=\(HotKeyCenter.shared.mode)；辅助功能=\(HotKeyCenter.accessibilityTrusted)；屏幕录制=\(ScreenCapturer.hasPermission())")
         if !HotKeyCenter.accessibilityTrusted {
@@ -1282,6 +1286,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         } else if CommandLine.arguments.contains("--demo-edit") {
             CaptureController.shared.startDemo(editMode: true)
+        } else if CommandLine.arguments.contains("--test-number") {
+            CaptureController.shared.startDemo(editMode: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                CaptureController.shared.overlayView?.debugNumbers()
+            }
+        } else if CommandLine.arguments.contains("--open-settings") {
+            let i = CommandLine.arguments.firstIndex(of: "--open-settings") ?? 0
+            var tab = 0
+            if i + 1 < CommandLine.arguments.count, let n = Int(CommandLine.arguments[i + 1]) { tab = n }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                SettingsWindowController.show()
+                SettingsWindowController.shared.debugSelectTab(tab)
+            }
         }
     }
 
@@ -1319,29 +1336,113 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func buildMenu() {
+        // 重建前先把旧菜单里的子菜单摘下来，否则 NSMenuItem.setSubmenu 会抛
+        // “Menu to be set as submenu is already a submenu of some menu.”
+        if let old = statusItem.menu {
+            for item in old.items { item.submenu = nil }
+            statusItem.menu = nil
+        }
         let menu = NSMenu()
         menuRefs.removeAll()
 
-        addItem(menu, "截屏", "shot", #selector(takeShot),
-                fn: keyEquivalent(UInt32(NSF1FunctionKey), []))
-        addItem(menu, "截屏并自动复制", "autocopy", #selector(takeShotAndCopy),
-                fn: keyEquivalent(UInt32(NSF1FunctionKey), .command))
-        addItem(menu, "自定义截屏", "quicksave", #selector(quickSave),
-                fn: keyEquivalent(UInt32(NSF1FunctionKey), .shift))
-        addItem(menu, "捕获 OCR & QR", "ocr", #selector(ocrCapture),
-                fn: keyEquivalent(UInt32(Character("t").asciiValue!), [.command, .shift]))
-        addItem(menu, "四点透视校正…", "quad", #selector(perspectiveCapture),
-                fn: keyEquivalent(UInt32(Character("p").asciiValue!), [.command, .shift]))
-        addItem(menu, "捕获上次区域", "lastregion", #selector(captureLast),
-                fn: keyEquivalent(UInt32(NSF1FunctionKey), .option))
-        addItem(menu, "滚动捕获…", "scroll", #selector(scrollCapture))
-        addItem(menu, ScrollSession.accessibilityGranted
-                    ? "辅助功能权限：已开启（自动滚动可用）"
-                    : "开启辅助功能权限（自动滚动需要）…",
-                "scrollax", #selector(openAccessibility))
+        for (i, section) in MenuCatalog.sections.enumerated() {
+            let visible = section.items.filter { Settings.isMenuVisible($0.id) }
+            if visible.isEmpty { continue }
+            if i > 0, menu.items.count > 0 { menu.addItem(.separator()) }
+            for item in visible { addMenuEntry(menu, item.id) }
+        }
+        menu.addItem(.separator())
+        addItem(menu, "设置…", "settings", #selector(openSettings),
+                fn: keyEquivalent(UInt32(Character(",").asciiValue!), [.command]))
+        menu.addItem(.separator())
+        let quit = NSMenuItem(title: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        menu.addItem(quit)
 
-        // 这个延时同时是"滚动捕获"松手后开始滚的等待时间，标题里写清楚，免得以为是两个开关
-        let delayItem = NSMenuItem(title: "延时捕获 / 滚动捕获延时", action: nil, keyEquivalent: "")
+        menu.delegate = self
+        statusItem.menu = menu
+    }
+
+    /// 按 id 建一条菜单项（顺序由 MenuCatalog 决定）
+    private func addMenuEntry(_ menu: NSMenu, _ id: String) {
+        switch id {
+        case "shot":
+            addItem(menu, "截屏", "shot", #selector(takeShot),
+                    fn: keyEquivalent(UInt32(NSF1FunctionKey), []))
+        case "autocopy":
+            addItem(menu, "截屏并自动复制", "autocopy", #selector(takeShotAndCopy),
+                    fn: keyEquivalent(UInt32(NSF1FunctionKey), .command))
+        case "quicksave":
+            addItem(menu, "自定义截屏", "quicksave", #selector(quickSave),
+                    fn: keyEquivalent(UInt32(NSF1FunctionKey), .shift))
+        case "ocr":
+            addItem(menu, "捕获 OCR & QR", "ocr", #selector(ocrCapture),
+                    fn: keyEquivalent(UInt32(Character("t").asciiValue!), [.command, .shift]))
+        case "quad":
+            addItem(menu, "四点透视校正…", "quad", #selector(perspectiveCapture),
+                    fn: keyEquivalent(UInt32(Character("p").asciiValue!), [.command, .shift]))
+        case "lastregion":
+            addItem(menu, "捕获上次区域", "lastregion", #selector(captureLast),
+                    fn: keyEquivalent(UInt32(NSF1FunctionKey), .option))
+        case "scroll":
+            addItem(menu, "滚动捕获…", "scroll", #selector(scrollCapture))
+        case "scrollax":
+            addItem(menu, ScrollSession.accessibilityGranted
+                        ? "辅助功能权限：已开启（自动滚动可用）"
+                        : "开启辅助功能权限（自动滚动需要）…",
+                    "scrollax", #selector(openAccessibility))
+        case "delay":
+            buildDelayMenu()
+            let delayItem = NSMenuItem(title: "延时捕获 / 滚动捕获延时", action: nil, keyEquivalent: "")
+            delayItem.submenu = delayMenu
+            menu.addItem(delayItem)
+            menuRefs["delay"] = delayItem
+        case "recordregion":
+            addItem(menu, "录制区域", "recordregion", #selector(recordRegion),
+                    fn: keyEquivalent(UInt32(Character("r").asciiValue!), [.command, .shift]))
+        case "recordscreen":
+            addItem(menu, "录制屏幕", "recordscreen", #selector(recordScreen))
+        case "openvideo":
+            addItem(menu, "打开视频…", "openvideo", #selector(openVideo))
+        case "pin":
+            addItem(menu, "贴图", "pin", #selector(pinClipboard),
+                    fn: keyEquivalent(UInt32(NSF3FunctionKey), []))
+        case "togglepins":
+            addItem(menu, pinToggleTitle, "togglepins", #selector(togglePins),
+                    fn: keyEquivalent(UInt32(NSF3FunctionKey), .shift))
+        case "switchgroup":
+            addItem(menu, groupSwitchTitle, "switchgroup", #selector(switchPinGroup),
+                    fn: keyEquivalent(UInt32(NSF3FunctionKey), .command))
+        case "clearhistory":
+            addItem(menu, historyMenuTitle(), "clearhistory", #selector(clearHistory))
+        case "recent":
+            let recentItem = NSMenuItem(title: "最近捕获", action: nil, keyEquivalent: "")
+            recentItem.submenu = recentMenu
+            menu.addItem(recentItem)
+            menuRefs["recent"] = recentItem
+        case "disablehotkeys":
+            let disable = addItem(menu, "禁用快捷键", "disablehotkeys", #selector(toggleHotKeys))
+            disable.state = hotKeysEnabled ? .off : .on
+        case "hints":
+            addItem(menu, "显示屏幕提示", "hints", #selector(toggleHints))
+        case "pinshadow":
+            let pinShadowItem = addItem(menu, "贴图带阴影", "pinshadow", #selector(togglePinShadow))
+            pinShadowItem.state = Settings.pinShadow ? .on : .off
+        case "recentcount":
+            addItem(menu, "最近捕获数量…", "recentcount", #selector(configureRecentCount))
+        case "stdfn":
+            addItem(menu, "把 F1/F3 设为标准功能键…", "stdfn", #selector(setStandardFunctionKeys))
+        case "diag":
+            addItem(menu, "快捷键诊断…", "diag", #selector(showDiagnostics))
+        case "perm":
+            addItem(menu, "检查屏幕录制权限…", "perm", #selector(checkPermission))
+        case "about":
+            addItem(menu, "关于 SnipSpot", "about", #selector(showAbout))
+        default:
+            break
+        }
+    }
+
+    private func buildDelayMenu() {
         delayMenu = NSMenu()
         let delayHint = NSMenuItem(title: "截屏前的等待时间；滚动捕获框完也按这个时间倒计时", action: nil, keyEquivalent: "")
         delayHint.isEnabled = false
@@ -1353,48 +1454,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                 action: #selector(setDelay(_:)), keyEquivalent: "")
             it.target = self
             it.tag = secs
+            it.state = (secs == Settings.captureDelay) ? .on : .off
             delayMenu.addItem(it)
         }
-        delayItem.submenu = delayMenu
-        menu.addItem(delayItem)
-        menu.addItem(.separator())
-
-        addItem(menu, "录制区域", "recordregion", #selector(recordRegion),
-                fn: keyEquivalent(UInt32(Character("r").asciiValue!), [.command, .shift]))
-        addItem(menu, "录制屏幕", "recordscreen", #selector(recordScreen))
-        addItem(menu, "打开视频…", "openvideo", #selector(openVideo))
-        menu.addItem(.separator())
-
-        addItem(menu, "贴图", "pin", #selector(pinClipboard),
-                fn: keyEquivalent(UInt32(NSF3FunctionKey), []))
-        addItem(menu, pinToggleTitle, "togglepins", #selector(togglePins),
-                fn: keyEquivalent(UInt32(NSF3FunctionKey), .shift))
-        addItem(menu, groupSwitchTitle, "switchgroup", #selector(switchPinGroup),
-                fn: keyEquivalent(UInt32(NSF3FunctionKey), .command))
-        addItem(menu, historyMenuTitle(), "clearhistory", #selector(clearHistory))
-        let recentItem = NSMenuItem(title: "最近捕获", action: nil, keyEquivalent: "")
-        recentItem.submenu = recentMenu
-        menu.addItem(recentItem)
-        menu.addItem(.separator())
-
-        let disable = addItem(menu, "禁用快捷键", "disablehotkeys", #selector(toggleHotKeys))
-        disable.state = hotKeysEnabled ? .off : .on
-        addItem(menu, "显示屏幕提示", "hints", #selector(toggleHints))
-        let pinShadowItem = addItem(menu, "贴图带阴影", "pinshadow", #selector(togglePinShadow))
-        pinShadowItem.state = Settings.pinShadow ? .on : .off
-        addItem(menu, "最近捕获数量…", "recentcount", #selector(configureRecentCount))
-        menu.addItem(.separator())
-
-        addItem(menu, "把 F1/F3 设为标准功能键…", "stdfn", #selector(setStandardFunctionKeys))
-        addItem(menu, "快捷键诊断…", "diag", #selector(showDiagnostics))
-        addItem(menu, "检查屏幕录制权限…", "perm", #selector(checkPermission))
-        addItem(menu, "关于 SnipSpot", "about", #selector(showAbout))
-        menu.addItem(.separator())
-        let quit = NSMenuItem(title: "退出", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
-        menu.addItem(quit)
-
-        menu.delegate = self
-        statusItem.menu = menu
     }
 
     private var pinToggleTitle: String {
@@ -1812,6 +1874,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         print("屏幕录制权限：\(ScreenCapturer.hasPermission())")
 
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
+    }
+
+    @objc private func openSettings() {
+        SettingsWindowController.show()
     }
 
     @objc private func showAbout() {

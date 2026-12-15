@@ -1,7 +1,7 @@
 import AppKit
 
 enum Tool: Int, CaseIterable {
-    case rect, ellipse, arrow, pen, text, mosaic
+    case rect, ellipse, arrow, pen, text, mosaic, number
 
     var symbol: String {
         switch self {
@@ -11,6 +11,7 @@ enum Tool: Int, CaseIterable {
         case .pen: return "pencil.tip"
         case .text: return "textformat"
         case .mosaic: return "circle.grid.3x3.fill"
+        case .number: return "1.circle.fill"
         }
     }
 
@@ -22,6 +23,7 @@ enum Tool: Int, CaseIterable {
         case .pen: return "画笔"
         case .text: return "文字"
         case .mosaic: return "马赛克"
+        case .number: return "序号"
         }
     }
 }
@@ -34,6 +36,8 @@ struct Annotation {
     var text: String = ""
     var color: NSColor = .systemRed
     var width: CGFloat = 3
+    /// 序号标记的编号（1、2、3…自动递增）
+    var number: Int = 0
 }
 
 enum Palette {
@@ -83,6 +87,26 @@ enum AnnotationRenderer {
                 var attrs2 = attrs
                 attrs2[.shadow] = shadow
                 s.draw(at: origin, withAttributes: attrs2)
+            case .number:
+                let c = a.start
+                let rad: CGFloat = 13
+                let circle = NSBezierPath(ovalIn: NSRect(x: c.x - rad, y: c.y - rad,
+                                                         width: rad * 2, height: rad * 2))
+                a.color.setFill()
+                circle.fill()
+                let ring = NSBezierPath(ovalIn: NSRect(x: c.x - rad, y: c.y - rad,
+                                                       width: rad * 2, height: rad * 2))
+                NSColor.white.withAlphaComponent(0.92).setStroke()
+                ring.lineWidth = 1.6
+                ring.stroke()
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 15, weight: .bold),
+                    .foregroundColor: NSColor.white
+                ]
+                let s = NSString(string: "\(a.number == 0 ? 1 : a.number)")
+                let size = s.size(withAttributes: attrs)
+                s.draw(at: NSPoint(x: c.x - size.width / 2, y: c.y - size.height / 2),
+                       withAttributes: attrs)
             case .mosaic:
                 let r = normalized(a.start, a.end)
                 if let src = mosaicSource, let ctx = NSGraphicsContext.current {

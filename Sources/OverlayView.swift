@@ -298,28 +298,30 @@ final class OverlayView: NSView {
                 panFrom = (p, imageRect)
                 return
             }
-            // 四角/四边中点拉伸
-            if let h = hitResizeHandle(p) {
+            // 四角/四边中点拉伸（贴图编辑时不提供）
+            if editTarget == nil, let h = hitResizeHandle(p) {
                 resizeHandle = h
                 resizeBase = selRect
                 return
             }
-            // 上方抓手：整体拖动截图区域
-            if movePillRect(for: selRect).insetBy(dx: -2, dy: -2).contains(p) {
+            // 上方抓手：整体拖动截图区域（贴图编辑时不提供）
+            if editTarget == nil, movePillRect(for: selRect).insetBy(dx: -2, dy: -2).contains(p) {
                 moveBase = (p, selRect)
                 NSCursor.closedHand.set()
                 return
             }
-            let parts = sizeChipParts(for: selRect)
-            if parts.button.contains(p) {
-                showRatioMenu(from: parts.button)
-                return
+            if editTarget == nil {
+                let parts = sizeChipParts(for: selRect)
+                if parts.button.contains(p) {
+                    showRatioMenu(from: parts.button)
+                    return
+                }
+                if parts.wRect.contains(p) || parts.hRect.contains(p) {
+                    beginSizeEdit(focusHeight: parts.hRect.contains(p) && !parts.wRect.contains(p))
+                    return
+                }
+                if parts.chip.contains(p) { return }
             }
-            if parts.wRect.contains(p) || parts.hRect.contains(p) {
-                beginSizeEdit(focusHeight: parts.hRect.contains(p) && !parts.wRect.contains(p))
-                return
-            }
-            if parts.chip.contains(p) { return }
             if event.clickCount == 2, selRect.insetBy(dx: -2, dy: -2).contains(p), hitToolbar(p) == nil {
                 commitCopy()
                 return
@@ -1135,14 +1137,16 @@ final class OverlayView: NSView {
             ImageDraw.upright(pinSource, in: pinRect)
         }
 
-        // 遮罩：选区外压暗
-        let mask = NSBezierPath(rect: bounds)
-        if selRect.width > 0 {
-            mask.append(NSBezierPath(rect: selRect).reversed)
+        // 遮罩：选区外压暗（贴图编辑时不压，直接对着桌面标注）
+        if editTarget == nil {
+            let mask = NSBezierPath(rect: bounds)
+            if selRect.width > 0 {
+                mask.append(NSBezierPath(rect: selRect).reversed)
+            }
+            NSColor.black.withAlphaComponent(0.45).setFill()
+            mask.windingRule = .evenOdd
+            mask.fill()
         }
-        NSColor.black.withAlphaComponent(0.45).setFill()
-        mask.windingRule = .evenOdd
-        mask.fill()
 
 
         if mode == .editing {
@@ -1467,7 +1471,9 @@ final class OverlayView: NSView {
         NSColor.white.withAlphaComponent(0.95).setStroke()
         path.stroke()
 
-        if mode == .editing {
+        if mode == .editing, editTarget != nil {
+            // 贴图编辑：只留边框，不给把手和尺寸角标（尺寸由贴图自己拖角改）
+        } else if mode == .editing {
             // 8 个把手（四角 + 四边中点）
             let hs = handlePoints(selRect)
             let s: CGFloat = 9
@@ -2328,13 +2334,31 @@ extension OverlayView {
             Toast.show("这个四点框出来没有面积，挪一下角点再试")
             return
         }
-        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        // 100% 大小：像素 ÷ 屏幕倍率 = 点数，贴回屏幕跟原区域一样大
+        let img = NSImage(cgImage: cg,
+                          size: NSSize(width: CGFloat(cg.width) / shot.scale,
+                                       height: CGFloat(cg.height) / shot.scale))
         let screen = shot.screen
+        let historyURL = History.add(img)
+        // 贴到原来四边形的位置（包围盒左上角）
+        var box = quadPoints[0]
+        for q in quadPoints.dropFirst() {
+            box.x = min(box.x, q.x); box.y = min(box.y, q.y)
+        }
+        var boxMax = quadPoints[0]
+        for q in quadPoints.dropFirst() {
+            boxMax.x = max(boxMax.x, q.x); boxMax.y = max(boxMax.y, q.y)
+        }
+        let frame = screen.frame
+        let origin = NSPoint(x: frame.minX + box.x, y: frame.maxY - boxMax.y)
         exitQuadMode()
-        controller.finish(message: "透视校正 \(cg.width) × \(cg.height)")
-        // 校正结果直接进编辑器，跟滚动捕获一致：可以继续标注、复制、保存、贴图
+        controller.finish(message: nil)
+        // 校完直接成为一张可标注的贴图：不再套遮罩、不再给尺寸角标
         DispatchQueue.main.async {
-            CaptureController.shared.editImage(img, on: screen)
+            let pin = PinManager.pin(image: img, at: origin, screen: screen, history: historyURL)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
+                CaptureController.shared.editPin(pin)
+            }
         }
     }
 
@@ -2367,13 +2391,13 @@ extension OverlayView {
         path.close()
         path.lineJoinStyle = .round
 
-        // 四边形以外不露屏幕内容：整屏先铺黑，四边形里才画截图
-        NSColor.black.setFill()
-        NSBezierPath(rect: bounds).fill()
-        ctx.saveGraphicsState()
-        path.addClip()
+        // 背景保留（压暗），四边形里按原样显示截图，方便对着下面的窗口找边
         ImageDraw.upright(shot.cg, in: bounds)
-        ctx.restoreGraphicsState()
+        let mask = NSBezierPath(rect: bounds)
+        mask.append(path.reversed)
+        mask.windingRule = .evenOdd
+        NSColor.black.withAlphaComponent(0.45).setFill()
+        mask.fill()
 
         // 四边形边线
         NSColor.systemPurple.setStroke()

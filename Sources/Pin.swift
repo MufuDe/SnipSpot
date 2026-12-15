@@ -298,13 +298,15 @@ enum PinManager {
     static private(set) var currentGroup = 0
     static private(set) var pinsHidden = false
 
-    static func pin(image: NSImage, at point: NSPoint, screen: NSScreen, history: URL? = nil) {
+    @discardableResult
+    static func pin(image: NSImage, at point: NSPoint, screen: NSScreen, history: URL? = nil) -> PinWindow {
         let w = PinWindow(image: image, origin: point, group: currentGroup, screen: screen)
         w.historyKey = history?.lastPathComponent
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(w.contentView)
         NSApp.activate(ignoringOtherApps: true)
         showFirstUseTipIfNeeded(for: w)
+        return w
     }
 
     /// 第一次贴图时提示"双击关闭"
@@ -324,7 +326,8 @@ enum PinManager {
     /// 点「最近捕获」：按上次关闭时的位置和阴影原样贴回，缩放回到 1:1（画面尺寸 = 图片尺寸）
     @discardableResult
     static func pinRecent(_ url: URL) -> Bool {
-        guard let img = NSImage(contentsOf: url) else { return false }
+        guard var img = NSImage(contentsOf: url) else { return false }
+        img = ImageSize.normalized(img)
         let key = url.lastPathComponent
         let rec = PinRecords.get(key)
         let screen = NSScreen.screens.first { s in

@@ -15,7 +15,7 @@
     <key>CFBundleIconFile</key>
     <string>AppIcon</string>
     <key>CFBundleShortVersionString</key>
-    <string>1.5.3</string>
+    <string>1.6.0</string>
     <key>CFBundleVersion</key>
     <string>20</string>
     <key>LSMinimumSystemVersion</key>
@@ -26,6 +26,8 @@
     <false/>
     <key>LSUIElement</key>
     <true/>
+    <key>LSApplicationCategoryType</key>
+    <string>public.app-category.utilities</string>
     <key>NSHighResolutionCapable</key>
     <true/>
     <key>NSHumanReadableCopyright</key>

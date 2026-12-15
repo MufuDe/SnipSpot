@@ -77,6 +77,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.toolTip = "SnipSpot for macOS（F1 截屏 · F3 贴图）"
         }
         AppDelegate.strong = self
+        History.prune()
         buildMenu()
         registerHotKeys()
         Log.write("启动；快捷键通道=\(HotKeyCenter.shared.mode)；辅助功能=\(HotKeyCenter.accessibilityTrusted)；屏幕录制=\(ScreenCapturer.hasPermission())")
@@ -1263,7 +1264,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 fn: keyEquivalent(UInt32(NSF3FunctionKey), .shift))
         addItem(menu, groupSwitchTitle, "switchgroup", #selector(switchPinGroup),
                 fn: keyEquivalent(UInt32(NSF3FunctionKey), .command))
-        addItem(menu, "清空截屏历史（\(History.count()) 张）", "clearhistory", #selector(clearHistory))
+        addItem(menu, historyMenuTitle(), "clearhistory", #selector(clearHistory))
         let recentItem = NSMenuItem(title: "最近捕获", action: nil, keyEquivalent: "")
         recentItem.submenu = recentMenu
         menu.addItem(recentItem)
@@ -1299,7 +1300,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func refreshMenu() {
         menuRefs["togglepins"]?.title = pinToggleTitle
         menuRefs["switchgroup"]?.title = groupSwitchTitle
-        menuRefs["clearhistory"]?.title = "清空截屏历史（\(History.count()) 张）"
+        menuRefs["clearhistory"]?.title = historyMenuTitle()
         menuRefs["disablehotkeys"]?.state = hotKeysEnabled ? .off : .on
         menuRefs["hints"]?.state = Settings.hintsEnabled ? .on : .off
         for item in delayMenu.items where item.isEnabled && !item.isSeparatorItem {
@@ -1464,6 +1465,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openRecent(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
         NSWorkspace.shared.open(url)
+    }
+
+    /// 「清空截屏历史（12 张 · 8.4 MB）」——把占用摆出来，用户才知道该不该清
+    private func historyMenuTitle() -> String {
+        let n = History.count()
+        guard n > 0 else { return "清空截屏历史（暂无记录）" }
+        return "清空截屏历史（\(n) 张 · \(History.sizeText())）"
     }
 
     @objc private func openHistoryFolder() {

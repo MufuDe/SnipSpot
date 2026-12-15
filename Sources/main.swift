@@ -1083,6 +1083,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if let qi = CommandLine.arguments.firstIndex(of: "--test-quad") {
+            var pts: [NSPoint] = []
+            var i = qi + 1
+            while i + 1 < CommandLine.arguments.count,
+                  let x = Double(CommandLine.arguments[i]),
+                  let y = Double(CommandLine.arguments[i + 1]) {
+                pts.append(NSPoint(x: x, y: y)); i += 2
+            }
+            let autoCommit = CommandLine.arguments.contains("--test-quadcommit")
+            var wantSize: (Int, Int)?
+            if let si = CommandLine.arguments.firstIndex(of: "--test-quadsize"),
+               si + 2 < CommandLine.arguments.count,
+               let w = Int(CommandLine.arguments[si + 1]),
+               let h = Int(CommandLine.arguments[si + 2]) {
+                wantSize = (w, h)
+            }
+            CaptureController.shared.start(mode: .perspective, ignoringDelay: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                for w in NSApp.windows {
+                    guard let v = w.contentView as? OverlayView else { continue }
+                    if pts.count == 4 {
+                        v.quadPreset = pts
+                        // 重新开一次，让预设点生效
+                        v.testRestartQuad()
+                    }
+                    if let s = wantSize { v.testSetQuadSize(CGSize(width: s.0, height: s.1)) }
+                }
+            }
+            if autoCommit {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                    for w in NSApp.windows {
+                        (w.contentView as? OverlayView)?.testCommitQuad()
+                    }
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-repin") {
             // 1) 造图入历史 2) 贴在 (320,520)、关掉阴影 3) 关闭 4) 按「最近捕获」重新贴回 5) 核对
             let img = NSImage(size: NSSize(width: 300, height: 180))
@@ -1293,6 +1330,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 fn: keyEquivalent(UInt32(NSF1FunctionKey), .shift))
         addItem(menu, "捕获 OCR & QR", "ocr", #selector(ocrCapture),
                 fn: keyEquivalent(UInt32(Character("t").asciiValue!), [.command, .shift]))
+        addItem(menu, "四点透视校正…", "quad", #selector(perspectiveCapture),
+                fn: keyEquivalent(UInt32(Character("p").asciiValue!), [.command, .shift]))
         addItem(menu, "捕获上次区域", "lastregion", #selector(captureLast),
                 fn: keyEquivalent(UInt32(NSF1FunctionKey), .option))
         addItem(menu, "滚动捕获…", "scroll", #selector(scrollCapture))
@@ -1413,6 +1452,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             .init(keyCode: KeyCode.t, modifiers: Mods.cmd | Mods.shift, name: "⇧⌘T") { [weak self] in
                 self?.ocrCapture()
             },
+            .init(keyCode: KeyCode.p, modifiers: Mods.cmd | Mods.shift, name: "⇧⌘P") { [weak self] in
+                self?.perspectiveCapture()
+            },
             .init(keyCode: KeyCode.r, modifiers: Mods.cmd | Mods.shift, name: "⇧⌘R") { [weak self] in
                 self?.recordRegion()
             }
@@ -1509,6 +1551,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func ocrCapture() {
         Log.write("动作：捕获 OCR & QR")
         CaptureController.shared.start(mode: .ocr)
+    }
+
+    @objc private func perspectiveCapture() {
+        Log.write("动作：四点透视校正")
+        CaptureController.shared.start(mode: .perspective)
     }
 
     @objc private func captureLast() {

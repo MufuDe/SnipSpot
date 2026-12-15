@@ -5,6 +5,7 @@ enum CaptureMode {
     case autoCopy    // 松开鼠标直接复制（⌘F1）
     case scroll      // 框选后直接开始滚动捕获
     case ocr         // 框选后识别文字 / 二维码
+    case perspective // 四点透视校正
 }
 
 @MainActor
@@ -78,6 +79,7 @@ final class CaptureController {
             view.autoCopyOnRelease = (mode == .autoCopy)
             view.scrollOnRelease = (mode == .scroll)
             view.ocrOnRelease = (mode == .ocr)
+            view.quadRequested = (mode == .perspective)
             view.frame = NSRect(origin: .zero, size: shot.screen.frame.size)
             w.contentView = view
             w.setFrame(shot.screen.frame, display: true)

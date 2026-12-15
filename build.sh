@@ -5,7 +5,7 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-APP="SnipSpot.app"
+APP="${APP_OUT:-$(pwd)/SnipSpot.app}"
 BIN="SnipSpot"
 TARGET_MIN="14.0"
 ARCHS="${ARCHS:-arm64 x86_64}"
@@ -54,12 +54,23 @@ IDENTITY="SnipSpot Local Signing"
 if [ "${DIST:-0}" = "1" ]; then
     /usr/bin/codesign --force --deep --sign - "$APP" 2>/dev/null || true
     echo "==> 已签名：ad-hoc（分发用，别人首次打开需右键 → 打开）"
-elif security find-certificate -c "$IDENTITY" ~/Library/Keychains/login.keychain-db >/dev/null 2>&1 \
-   && /usr/bin/codesign --force --deep --sign "$IDENTITY" "$APP" 2>/dev/null; then
-    echo "==> 已签名：$IDENTITY"
 else
-    /usr/bin/codesign --force --deep --sign - "$APP" 2>/dev/null || true
-    echo "==> 没有自签名证书，已退回 ad-hoc（重编译后要重新授权屏幕录制）；跑 ./make-signing-cert.sh 可生成"
+    # 本地构建必须用固定的自签名证书：ad-hoc 签名的 designated requirement 是 cdhash，
+    # 每编译一次就变成"另一个 App"，macOS 于是每次都要重新授权屏幕录制/辅助功能。
+    if [ ! -f signing/cert.pem ]; then
+        ./make-signing-cert.sh || true
+    fi
+    if /usr/bin/codesign --force --deep --sign "$IDENTITY" "$APP" 2>/dev/null; then
+        REQ="$(/usr/bin/codesign -d -r- "$APP" 2>&1 | grep designated || true)"
+        echo "==> 已签名：$IDENTITY"
+        echo "    $REQ"
+        case "$REQ" in
+            *cdhash*) echo "    ⚠️ 拿到的是 ad-hoc 式要求，权限可能还会反复要" ;;
+        esac
+    else
+        /usr/bin/codesign --force --deep --sign - "$APP" 2>/dev/null || true
+        echo "==> ⚠️ 证书签名失败，已退回 ad-hoc（重编译后要重新授权屏幕录制）；跑 ./make-signing-cert.sh 可修"
+    fi
 fi
 
-echo "==> 完成：$PWD/${APP}（$(du -sh "$APP" | cut -f1)）"
+echo "==> 完成：${APP}（$(du -sh "$APP" | cut -f1)）"

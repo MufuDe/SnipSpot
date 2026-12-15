@@ -72,6 +72,25 @@ final class OverlayView: NSView {
     private var ratioName = "自由格式"
     private var sizeFields: [NSTextField] = []
 
+    // 四点透视校正
+    /// 进来就直接开四点模式（菜单「四点透视校正」）
+    var quadRequested = false
+    /// 调试用：直接给定四点（视图坐标 x1,y1,…）
+    var quadPreset: [NSPoint]?
+    private var quadMode = false
+    private var quadPoints: [NSPoint] = []
+    private var quadDragIndex: Int?
+    private var quadActive = 0
+    private var quadOutSize = CGSize(width: 100, height: 100)
+    private var quadPreview: NSImage?
+    private var quadPreviewDirty = true
+    private var quadPreviewAt = Date.distantPast
+    private var quadBarRect = NSRect.zero
+    private var quadResetRect = NSRect.zero
+    private var quadOkRect = NSRect.zero
+    private var quadWField: NSTextField?
+    private var quadHField: NSTextField?
+
     // 滚动捕获结果：整张长图缩放到屏幕上做编辑
     private var imageSource: NSImage?
     private var imageCG: CGImage?
@@ -209,6 +228,13 @@ final class OverlayView: NSView {
         if ProcessInfo.processInfo.environment["SNIPLITE_DEBUG"] != nil {
             FileHandle.standardError.write("win=\(event.locationInWindow) view=\(p) bounds=\(bounds) screen=\(String(describing: window?.frame)) scale=\(shot.scale)\n".data(using: .utf8)!)
         }
+        ensureQuadStarted()
+        if quadMode {
+            dragPoint = p
+            updateQuadCursor(at: p)
+            needsDisplay = true
+            return
+        }
         if mode == .selecting { needsDisplay = true }
         updateHoverRect(at: p)
         // 松手后：鼠标移进建议的窗口就用窗口，移回自己框的范围就用自己框的
@@ -234,6 +260,11 @@ final class OverlayView: NSView {
     override func mouseDown(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         dragPoint = p
+        ensureQuadStarted()
+        if quadMode {
+            quadMouseDown(at: p)
+            return
+        }
         // 滚动捕获待开始状态：单击框内就直接开跑（用当前生效的那个框）
         if mode == .selecting, scrollOnRelease, suggestRect != nil, countdownLeft > 0,
            selRect.width > 3, selRect.insetBy(dx: -1, dy: -1).contains(p) {
@@ -342,6 +373,12 @@ final class OverlayView: NSView {
     override func mouseDragged(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         dragPoint = p
+        if quadMode {
+            if let i = quadDragIndex {
+                moveQuadPoint(i, to: p)
+            }
+            return
+        }
         if minimapDragging {
             minimapJump(to: p)
             return
@@ -395,6 +432,14 @@ final class OverlayView: NSView {
 
     override func mouseUp(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
+        if quadMode {
+            if quadDragIndex != nil {
+                quadDragIndex = nil
+                renderQuadPreview(force: true)
+            }
+            needsDisplay = true
+            return
+        }
         if let h = hoverPending {
             hoverPending = nil
             hoverRect = nil
@@ -505,7 +550,7 @@ final class OverlayView: NSView {
 
     /// 鼠标停在哪，就把那块“最小规则矩形”框出来；点一下直接选它
     private func updateHoverRect(at p: NSPoint) {
-        let canHover = (mode == .selecting && startPoint == nil && selRect.width < 4
+        let canHover = (!quadMode && mode == .selecting && startPoint == nil && selRect.width < 4
                         && !scrollRunning && imageSource == nil && editTarget == nil
                         && countdownLeft == 0)
         guard canHover, AXIsProcessTrusted() else {
@@ -745,6 +790,7 @@ final class OverlayView: NSView {
 
     private func handleKey(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        if quadMode, quadKey(event) { return true }
         if event.keyCode == 53 { // Esc
             if !sizeFields.isEmpty {
                 closeSizeFields()
@@ -1059,6 +1105,11 @@ final class OverlayView: NSView {
         }
         if scrollRunning {
             drawScrollRunningMask()
+            return
+        }
+        ensureQuadStarted()
+        if quadMode {
+            drawQuadMode()
             return
         }
         ctx.imageInterpolation = .high
@@ -2019,5 +2070,379 @@ final class OverlayView: NSView {
         let r = NSRect(x: rect.midX - size.width / 2, y: rect.midY - size.height / 2,
                        width: size.width, height: size.height)
         ImageDraw.upright(img, in: r)
+    }
+}
+// MARK: - 四点透视校正
+
+extension OverlayView {
+
+    /// 菜单里点了「四点透视校正」：等视图真正上屏后自己开起来
+    fileprivate func ensureQuadStarted() {
+        guard quadRequested, !quadMode else { return }
+        quadRequested = false
+        beginQuadMode()
+    }
+
+    fileprivate func beginQuadMode() {
+        quadMode = true
+        mode = .selecting
+        startPoint = nil
+        selRect = .zero
+        hoverRect = nil
+        cancelCountdown()
+        quadPoints = quadPreset ?? defaultQuadPoints()
+        quadActive = 0
+        quadOutSize = Perspective.naturalSize(quad: quadPoints, scale: shot.scale)
+        recreateQuadFields()
+        layoutQuadBar()
+        quadPreviewDirty = true
+        renderQuadPreview(force: true)
+        window?.makeFirstResponder(self)
+        needsDisplay = true
+    }
+
+    private func defaultQuadPoints() -> [NSPoint] {
+        // 先给一个规规矩矩的居中四边形，用户把四个角拖到文档四角就行
+        var r = bounds.insetBy(dx: bounds.width * 0.18, dy: bounds.height * 0.16)
+        if let h = hoverRect, h.width > 40, h.height > 40 { r = h }
+        return [NSPoint(x: r.minX, y: r.minY), NSPoint(x: r.maxX, y: r.minY),
+                NSPoint(x: r.maxX, y: r.maxY), NSPoint(x: r.minX, y: r.maxY)]
+    }
+
+    fileprivate func exitQuadMode() {
+        quadMode = false
+        quadDragIndex = nil
+        quadWField?.removeFromSuperview(); quadWField = nil
+        quadHField?.removeFromSuperview(); quadHField = nil
+        quadPreview = nil
+        needsDisplay = true
+    }
+
+    private func recreateQuadFields() {
+        quadWField?.removeFromSuperview()
+        quadHField?.removeFromSuperview()
+        quadWField = makeQuadField(value: Int(quadOutSize.width.rounded()))
+        quadHField = makeQuadField(value: Int(quadOutSize.height.rounded()))
+        if let f = quadWField { addSubview(f) }
+        if let f = quadHField { addSubview(f) }
+    }
+
+    private func makeQuadField(value: Int) -> NSTextField {
+        let f = NSTextField(string: "\(value)")
+        f.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        f.textColor = .white
+        f.isBordered = false
+        f.drawsBackground = true
+        f.backgroundColor = NSColor.white.withAlphaComponent(0.14)
+        f.focusRingType = .none
+        f.alignment = .center
+        f.isEditable = true
+        f.target = self
+        f.action = #selector(quadSizeFieldChanged)
+        return f
+    }
+
+    private func layoutQuadBar() {
+        let w: CGFloat = 436, h: CGFloat = 48
+        let x = min(max(16, (bounds.width - w) / 2), max(16, bounds.width - w - 16))
+        let y = bounds.height - h - 56
+        quadBarRect = NSRect(x: x, y: y, width: w, height: h)
+        var cursor = x + 12
+        quadResetRect = NSRect(x: cursor, y: y + 9, width: 84, height: 30)
+        cursor += 84 + 10
+        quadWField?.frame = NSRect(x: cursor, y: y + 13, width: 70, height: 22)
+        cursor += 70 + 22
+        quadHField?.frame = NSRect(x: cursor, y: y + 13, width: 70, height: 22)
+        cursor += 70 + 12
+        quadOkRect = NSRect(x: cursor, y: y + 9, width: 122, height: 30)
+    }
+
+    @objc private func quadSizeFieldChanged() {
+        applyQuadFields()
+    }
+
+    private func applyQuadFields() {
+        let w = max(16, CGFloat(Int(quadWField?.stringValue ?? "") ?? 0))
+        let h = max(16, CGFloat(Int(quadHField?.stringValue ?? "") ?? 0))
+        quadOutSize = CGSize(width: w, height: h)
+        quadWField?.stringValue = "\(Int(w))"
+        quadHField?.stringValue = "\(Int(h))"
+        renderQuadPreview(force: true)
+        needsDisplay = true
+    }
+
+    private func syncQuadFields() {
+        quadWField?.stringValue = "\(Int(quadOutSize.width.rounded()))"
+        quadHField?.stringValue = "\(Int(quadOutSize.height.rounded()))"
+    }
+
+    // MARK: 交互
+
+    fileprivate func quadMouseDown(at p: NSPoint) {
+        if quadResetRect.contains(p) { resetQuadPoints(); return }
+        if quadOkRect.contains(p) { commitPerspective(); return }
+        if quadBarRect.contains(p) { return }
+        // 离哪个角最近就抓哪个（15pt 内）
+        var best: (Int, CGFloat)?
+        for (i, q) in quadPoints.enumerated() {
+            let d = hypot(p.x - q.x, p.y - q.y)
+            if d <= 15, best == nil || d < best!.1 { best = (i, d) }
+        }
+        if let b = best {
+            quadDragIndex = b.0
+            quadActive = b.0
+            needsDisplay = true
+        }
+    }
+
+    fileprivate func updateQuadCursor(at p: NSPoint) {
+        let near = quadPoints.contains { hypot(p.x - $0.x, p.y - $0.y) <= 15 }
+        if near { NSCursor.openHand.set() } else { NSCursor.crosshair.set() }
+    }
+
+    private func moveQuadPoint(_ i: Int, to p: NSPoint) {
+        guard quadPoints.indices.contains(i) else { return }
+        let q = NSPoint(x: min(max(0, p.x), bounds.width), y: min(max(0, p.y), bounds.height))
+        quadPoints[i] = q
+        // 用户没手动改过分辨率时，尺寸跟着四边形走
+        quadOutSize = Perspective.naturalSize(quad: quadPoints, scale: shot.scale)
+        syncQuadFields()
+        quadPreviewDirty = true
+        renderQuadPreview(force: false)
+        needsDisplay = true
+    }
+
+    private func resetQuadPoints() {
+        quadPoints = defaultQuadPoints()
+        quadActive = 0
+        quadOutSize = Perspective.naturalSize(quad: quadPoints, scale: shot.scale)
+        syncQuadFields()
+        renderQuadPreview(force: true)
+        needsDisplay = true
+    }
+
+    fileprivate func quadKey(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        // 正在输入分辨率：回车交给输入框自己处理
+        if let f = window?.firstResponder as? NSTextField, f === quadWField || f === quadHField {
+            if event.keyCode == 53 { window?.makeFirstResponder(self); return true }
+            return false
+        }
+        switch event.keyCode {
+        case 53: // Esc
+            if quadMode { exitQuadMode(); return true }
+            return false
+        case 36, 76: // 回车
+            commitPerspective()
+            return true
+        case 48: // Tab
+            quadActive = (quadActive + 1) % 4
+            needsDisplay = true
+            return true
+        case 123, 124, 125, 126: // ← → ↓ ↑
+            let step: CGFloat = mods.contains(.shift) ? 10 : 1
+            var q = quadPoints[quadActive]
+            switch event.keyCode {
+            case 123: q.x -= step
+            case 124: q.x += step
+            case 125: q.y += step
+            default: q.y -= step
+            }
+            moveQuadPoint(quadActive, to: q)
+            return true
+        default:
+            break
+        }
+        if let ch = event.charactersIgnoringModifiers?.lowercased() {
+            if ch == "r" { resetQuadPoints(); return true }
+            if let n = Int(ch), n >= 1, n <= 4 { quadActive = n - 1; needsDisplay = true; return true }
+        }
+        return false
+    }
+
+    // MARK: 出图
+
+    fileprivate func commitPerspective() {
+        applyQuadFields()
+        let quadPx = quadPoints.map { CGPoint(x: $0.x * shot.scale, y: $0.y * shot.scale) }
+        let outSize = CGSize(width: max(16, quadOutSize.width.rounded()),
+                             height: max(16, quadOutSize.height.rounded()))
+        guard let cg = Perspective.warp(cg: shot.cg, quad: quadPx, outSize: outSize) else {
+            Toast.show("这个四点框出来没有面积，挪一下角点再试")
+            return
+        }
+        let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+        let screen = shot.screen
+        exitQuadMode()
+        controller.finish(message: "透视校正 \(cg.width) × \(cg.height)")
+        // 校正结果直接进编辑器，跟滚动捕获一致：可以继续标注、复制、保存、贴图
+        DispatchQueue.main.async {
+            CaptureController.shared.editImage(img, on: screen)
+        }
+    }
+
+    private func renderQuadPreview(force: Bool) {
+        if !force, Date().timeIntervalSince(quadPreviewAt) < 0.08 { return }
+        quadPreviewAt = Date()
+        let quadPx = quadPoints.map { CGPoint(x: $0.x * shot.scale, y: $0.y * shot.scale) }
+        let boxW: CGFloat = 340, boxH: CGFloat = 240
+        let k = min(boxW / max(1, quadOutSize.width), boxH / max(1, quadOutSize.height), 1)
+        let pw = max(16, (quadOutSize.width * k).rounded())
+        let ph = max(16, (quadOutSize.height * k).rounded())
+        guard let cg = Perspective.warp(cg: shot.cg, quad: quadPx,
+                                       outSize: CGSize(width: pw, height: ph)) else {
+            quadPreview = nil
+            return
+        }
+        quadPreview = NSImage(cgImage: cg, size: NSSize(width: pw, height: ph))
+        quadPreviewDirty = false
+    }
+
+    // MARK: 绘制
+
+    fileprivate func drawQuadMode() {
+        guard let ctx = NSGraphicsContext.current else { return }
+        ctx.imageInterpolation = .high
+        ImageDraw.upright(shot.cg, in: bounds)
+
+        // 四边形以外压暗（真·任意四边形，不是矩形）
+        let path = NSBezierPath()
+        path.move(to: quadPoints[0])
+        for q in quadPoints.dropFirst() { path.line(to: q) }
+        path.close()
+        path.lineJoinStyle = .round
+        let mask = NSBezierPath(rect: bounds)
+        mask.append(path.reversed)
+        mask.windingRule = .evenOdd
+        NSColor.black.withAlphaComponent(0.45).setFill()
+        mask.fill()
+
+        // 四边形边线
+        NSColor.systemPurple.setStroke()
+        path.lineWidth = 2
+        path.stroke()
+        // 四条边都描一遍虚线，方便看斜边
+        path.setLineDash([5, 4], count: 2, phase: 0)
+        NSColor.white.withAlphaComponent(0.55).setStroke()
+        path.lineWidth = 1
+        path.stroke()
+
+        // 四个角的手柄
+        for (i, q) in quadPoints.enumerated() {
+            let selected = i == quadActive
+            let r: CGFloat = selected ? 9 : 7
+            let circle = NSBezierPath(ovalIn: NSRect(x: q.x - r, y: q.y - r, width: r * 2, height: r * 2))
+            (selected ? NSColor.systemPurple : NSColor.white).setFill()
+            circle.fill()
+            NSColor.black.withAlphaComponent(0.35).setStroke()
+            circle.lineWidth = 1
+            circle.stroke()
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.monospacedDigitSystemFont(ofSize: 10, weight: .bold),
+                .foregroundColor: selected ? NSColor.white : NSColor.black
+            ]
+            let s = "\(i + 1)" as NSString
+            let ts = s.size(withAttributes: attrs)
+            s.draw(at: NSPoint(x: q.x - ts.width / 2, y: q.y - ts.height / 2), withAttributes: attrs)
+            // 角点名字
+            let nameAttrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 10, weight: .medium),
+                .foregroundColor: NSColor.white.withAlphaComponent(0.9)
+            ]
+            let label = Perspective.Corner.allCases[i].label as NSString
+            let ls = label.size(withAttributes: nameAttrs)
+            label.draw(at: NSPoint(x: q.x + r + 4, y: q.y - ls.height / 2), withAttributes: nameAttrs)
+        }
+
+        drawQuadPreviewPanel()
+        drawQuadBar()
+        drawQuadHint()
+    }
+
+    private func drawQuadPreviewPanel() {
+        guard let pv = quadPreview else { return }
+        let pad: CGFloat = 10
+        let capH: CGFloat = 18
+        let w = pv.size.width + pad * 2
+        let h = pv.size.height + pad * 2 + capH
+        let panel = NSRect(x: bounds.width - w - 20, y: 20, width: w, height: h)
+        let card = NSBezierPath(roundedRect: panel, xRadius: 10, yRadius: 10)
+        NSColor.black.withAlphaComponent(0.72).setFill()
+        card.fill()
+        NSColor.white.withAlphaComponent(0.16).setStroke()
+        card.lineWidth = 1
+        card.stroke()
+        ImageDraw.upright(pv, in: NSRect(x: panel.minX + pad, y: panel.minY + pad + capH,
+                                        width: pv.size.width, height: pv.size.height))
+        let text = "校正预览 · \(Int(quadOutSize.width.rounded())) × \(Int(quadOutSize.height.rounded()))"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.9)
+        ]
+        (text as NSString).draw(at: NSPoint(x: panel.minX + pad, y: panel.minY + 4), withAttributes: attrs)
+    }
+
+    private func drawQuadBar() {
+        let bg = NSBezierPath(roundedRect: quadBarRect, xRadius: 12, yRadius: 12)
+        NSColor.black.withAlphaComponent(0.78).setFill()
+        bg.fill()
+
+        func button(_ r: NSRect, _ title: String, accent: Bool) {
+            let p = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
+            (accent ? NSColor.systemPurple : NSColor.white.withAlphaComponent(0.14)).setFill()
+            p.fill()
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 13, weight: .semibold),
+                .foregroundColor: NSColor.white
+            ]
+            let s = title as NSString
+            let ts = s.size(withAttributes: attrs)
+            s.draw(at: NSPoint(x: r.midX - ts.width / 2, y: r.midY - ts.height / 2), withAttributes: attrs)
+        }
+        button(quadResetRect, "重选四点", accent: false)
+        button(quadOkRect, "校正并编辑 ⏎", accent: true)
+
+        // 两个输入框之间的 ×
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.monospacedDigitSystemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.7)
+        ]
+        if let wf = quadWField, let hf = quadHField {
+            let mid = (wf.frame.maxX + hf.frame.minX) / 2
+            ("×" as NSString).draw(at: NSPoint(x: mid - 4, y: quadBarRect.minY + 16), withAttributes: attrs)
+        }
+    }
+
+    private func drawQuadHint() {
+        let text = "拖动 4 个角对齐要拉直的区域（顺序：左上、右上、右下、左下）· Tab / 1-4 换点 · 方向键微调 · R 重选 · ⏎ 校正 · Esc 退出"
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 12, weight: .medium),
+            .foregroundColor: NSColor.white.withAlphaComponent(0.92)
+        ]
+        let ts = (text as NSString).size(withAttributes: attrs)
+        let r = NSRect(x: (bounds.width - ts.width - 24) / 2, y: 16, width: ts.width + 24, height: ts.height + 12)
+        let p = NSBezierPath(roundedRect: r, xRadius: 8, yRadius: 8)
+        NSColor.black.withAlphaComponent(0.6).setFill()
+        p.fill()
+        (text as NSString).draw(at: NSPoint(x: r.minX + 12, y: r.minY + 6), withAttributes: attrs)
+    }
+}
+
+extension OverlayView {
+    /// 调试：按外部给的点重新开一次四点模式
+    func testRestartQuad() {
+        exitQuadMode()
+        beginQuadMode()
+    }
+
+    func testSetQuadSize(_ s: CGSize) {
+        quadWField?.stringValue = "\(Int(s.width))"
+        quadHField?.stringValue = "\(Int(s.height))"
+        applyQuadFields()
+    }
+
+    func testCommitQuad() {
+        guard quadMode else { return }
+        commitPerspective()
     }
 }

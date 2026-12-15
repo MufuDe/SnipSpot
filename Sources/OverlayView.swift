@@ -952,7 +952,9 @@ final class OverlayView: NSView {
     private(set) var toolbarRect: NSRect = .zero
     /// 空格隐藏工具栏（再按一次回来）
     private var toolbarHidden = false
-    /// 隐藏工具栏后冻结的"这张图"：拖动时整张图跟着走（而不是露出底下的桌面）
+    /// 隐藏工具栏后的冻结图：仅在**已经有标注**时生成。
+    /// 有标注 → 整张图跟着框走（标注不能和底下的新画面错位）；
+    /// 没标注 → 不冻结，拖动就是重新框选（和按空格之前的手感一致，也是系统截图的行为）
     private var frozen: NSImage?
 
     /// 空格：收起 / 展开操作栏。收起时把当前选区内容冻结成一张图
@@ -963,7 +965,9 @@ final class OverlayView: NSView {
             frozen = nil
             layoutToolbar()
         } else {
-            frozen = (selRect.width > 4 && selRect.height > 4) ? renderResult() : nil
+            // 没标注就别冻结：隐藏工具栏后拖动 = 重新框一块，底下内容照常跟着换
+            let canFreeze = selRect.width > 4 && selRect.height > 4 && !annotations.isEmpty
+            frozen = canFreeze ? renderResult() : nil
         }
         toolbarHidden.toggle()
         needsDisplay = true

@@ -109,6 +109,7 @@ enum AnnotationRenderer {
                        withAttributes: attrs)
             case .mosaic:
                 let r = normalized(a.start, a.end)
+                // 取样源铺到整张图的位置，再用马赛克矩形剪裁：画面里就是这块被像素化
                 if let src = mosaicSource, let ctx = NSGraphicsContext.current {
                     ctx.saveGraphicsState()
                     NSBezierPath(rect: r).addClip()

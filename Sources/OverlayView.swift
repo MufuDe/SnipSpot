@@ -39,7 +39,19 @@ final class OverlayView: NSView {
     var scrollOnRelease = false
     var tool: Tool = .rect
     var colorIndex = 0
+    /// 线宽（矩形 / 椭圆 / 箭头 / 画笔）
     var lineWidth: CGFloat = 3
+    /// 马赛克颗粒（每个块的边长，pt）
+    private var mosaicWidth: CGFloat = 14
+    /// 实线 / 虚线
+    private var lineStyle: LineStyle = .solid
+    /// 箭头方向
+    private var arrowHeadStyle: ArrowHead = .end
+    /// 文字字号与字体
+    private var textFontSize: CGFloat = 18
+    private var textFontName: String = ""
+    /// 标注参数条
+    private var optionsBar: ToolOptionsBar?
     private var annotations: [Annotation] = []
     private var drafting: Annotation?
     private var toolbarItems: [ToolbarItem] = []
@@ -68,7 +80,7 @@ final class OverlayView: NSView {
     private var pinRect: NSRect = .zero
     private var pinPixelScale: CGFloat = 1
     private var pinSource: CGImage?
-    private var pinPixelated: NSImage?
+    private var pinImage: NSImage?
     private var ratioName = "自由格式"
     private var sizeFields: [NSTextField] = []
 
@@ -97,7 +109,7 @@ final class OverlayView: NSView {
     private var imageCG: CGImage?
     private var imageRect: NSRect = .zero
     private var imageScale: CGFloat = 1
-    private var imagePixelated: NSImage?
+
     private var panFrom: (mouse: NSPoint, rect: NSRect)?
     // 缩略图：图放大到超出屏幕时，右侧显示整图 + 当前可视范围
     private var minimapPanel: NSRect = .zero
@@ -109,11 +121,15 @@ final class OverlayView: NSView {
         if imageSource != nil { return imageScale }
         return editTarget != nil ? pinPixelScale : shot.scale
     }
+    /// 马赛克取样用的**原始**底图（马赛克自己按颗粒大小去像素化，不用预糊好的图）
     private var mosaicSource: NSImage {
-        if imageSource != nil { return imagePixelated ?? shot.pixelated }
-        return pinPixelated ?? shot.pixelated
+        if let f = frozen { return f }
+        if let s = imageSource { return s }
+        if let p = pinImage { return p }
+        return shot.image
     }
     private var sourceFrame: NSRect {
+        if frozen != nil { return selRect }
         if imageSource != nil { return imageRect }
         return editTarget != nil ? pinRect : bounds
     }
@@ -131,7 +147,7 @@ final class OverlayView: NSView {
         imageRect = NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2,
                            width: w, height: h)
         imageScale = CGFloat(cg.width) / w
-        imagePixelated = ScreenCapturer.pixelated(cg: cg, scale: imageScale)
+
         selRect = imageRect
         dragPoint = NSPoint(x: imageRect.midX, y: imageRect.midY)
         mode = .editing
@@ -147,7 +163,7 @@ final class OverlayView: NSView {
         if let cg = pin.image.cgImage(forProposedRect: nil, context: nil, hints: nil) {
             pinSource = cg
             pinPixelScale = CGFloat(cg.width) / max(1, rect.width)
-            pinPixelated = ScreenCapturer.pixelated(cg: cg, scale: pinPixelScale)
+            pinImage = NSImage(cgImage: cg, size: rect.size)
         }
         mode = .editing
         layoutToolbar()
@@ -365,9 +381,12 @@ final class OverlayView: NSView {
                 if tool == .text { beginTextInput(at: p); return }
                 if tool == .number { placeNumber(at: p); return }
                 if !annotations.isEmpty, event.modifierFlags.contains(.command) { return }
-                drafting = Annotation(kind: tool, start: p, end: p,
-                                      points: [p], text: "",
-                                      color: Palette.colors[colorIndex], width: lineWidth)
+                var d = Annotation(kind: tool, start: p, end: p,
+                                   points: [p], text: "",
+                                   color: Palette.colors[colorIndex], width: widthFor(tool))
+                d.lineStyle = lineStyle
+                d.arrowHead = arrowHeadStyle
+                drafting = d
                 needsDisplay = true
                 return
             }
@@ -377,6 +396,7 @@ final class OverlayView: NSView {
             mode = .selecting
             annotations.removeAll()
             releaseFrozen()
+            optionsBar?.isHidden = true
             selRect = .zero
             startPoint = p
             needsDisplay = true
@@ -908,7 +928,6 @@ final class OverlayView: NSView {
 
     private func releaseFrozen() {
         frozen = nil
-        frozenPixelated = nil
     }
 
     // MARK: - 工具栏
@@ -960,6 +979,7 @@ final class OverlayView: NSView {
             cursor += 20
         }
         toolbarRect = bg
+        layoutOptionsBar()
         needsDisplay = true
     }
 
@@ -970,9 +990,6 @@ final class OverlayView: NSView {
     /// 之后不管收起还是展开操作栏、怎么拖框，底图都锁死在这张图上，不会换成屏幕新内容；
     /// 没标注时为空——那时拖动就是重新框选，底下内容照常跟着换。
     private var frozen: NSImage?
-    /// frozen 的马赛克取样源（坐标空间与 frozen 一致，画的时候铺到 selRect）
-    private var frozenPixelated: NSImage?
-
     /// 空格：收起 / 展开操作栏。收起时把当前选区内容冻结成一张图
     private func toggleToolbarHidden() {
         if textField != nil { finishTextInput(commit: true) }
@@ -983,6 +1000,7 @@ final class OverlayView: NSView {
             lockFrozenContent()      // 第一次画了标注才需要锁底图
         }
         toolbarHidden.toggle()
+        optionsBar?.isHidden = toolbarHidden
         needsDisplay = true
     }
 
@@ -1015,14 +1033,139 @@ final class OverlayView: NSView {
 
     private func perform(action: ToolbarItem.Kind) {
         switch action {
-        case .tool(let t): tool = t
-        case .color(let i): colorIndex = i
+        case .tool(let t):
+            tool = t
+            syncOptionsFromLast()
+        case .color(let i):
+            colorIndex = i
+            // 颜色改的是"当前最后一个动作"；还没画过东西就只影响下一笔
+            if let last = annotations.indices.last {
+                annotations[last].color = Palette.colors[i]
+            }
         case .undo: undo()
         case .copy: commitCopy()
         case .save: commitSave()
         case .pin: commitPin()
         case .close: controller.cancel()
         }
+    }
+
+    // MARK: - 标注参数条（粗细 / 箭头样式 / 字体）
+
+    /// 当前工具该用的宽度：马赛克是颗粒、其它是线宽
+    private func widthValue(for t: Tool) -> CGFloat {
+        switch t {
+        case .mosaic: return mosaicWidth
+        case .text: return textFontSize
+        default: return lineWidth
+        }
+    }
+
+    private func widthFor(_ t: Tool) -> CGFloat {
+        if let last = annotations.last, last.kind == t {
+            return t == .text ? max(10, last.fontSize) : last.width
+        }
+        return widthValue(for: t)
+    }
+
+    /// 切到某个工具时，把参数条同步成"这个工具上一笔"的设置（没有就用默认值）
+    private func syncOptionsFromLast() {
+        guard let last = annotations.last, last.kind == tool else {
+            layoutOptionsBar()
+            return
+        }
+        switch tool {
+        case .text:
+            textFontSize = max(10, last.fontSize)
+            textFontName = last.fontName
+        case .mosaic:
+            mosaicWidth = last.width
+        case .number:
+            break
+        default:
+            lineWidth = last.width
+        }
+        if tool == .rect || tool == .ellipse || tool == .arrow || tool == .pen {
+            lineStyle = last.lineStyle
+        }
+        if tool == .arrow { arrowHeadStyle = last.arrowHead }
+        layoutOptionsBar()
+    }
+
+    private func ensureOptionsBar() -> ToolOptionsBar {
+        if let b = optionsBar { return b }
+        let b = ToolOptionsBar(frame: NSRect(x: 0, y: 0, width: 120, height: ToolOptionsBar.height))
+        b.onWidth = { [weak self] v in self?.applyWidth(v) }
+        b.onLineStyle = { [weak self] st in self?.applyLineStyle(st) }
+        b.onArrowHead = { [weak self] h in self?.applyArrowHead(h) }
+        b.onFont = { [weak self] name, size in self?.applyFont(name: name, size: size) }
+        addSubview(b)
+        optionsBar = b
+        return b
+    }
+
+    /// 粗细：当前工具上一笔就是这个工具时，改的是那一笔；否则只作为下一笔的默认值
+    private func applyWidth(_ v: CGFloat) {
+        switch tool {
+        case .mosaic: mosaicWidth = v
+        case .text: textFontSize = v
+        default: lineWidth = v
+        }
+        if let i = annotations.indices.last, annotations[i].kind == tool {
+            switch tool {
+            case .text: annotations[i].fontSize = v
+            case .number: break
+            default: annotations[i].width = v
+            }
+        }
+        needsDisplay = true
+    }
+
+    private func applyLineStyle(_ st: LineStyle) {
+        lineStyle = st
+        if let i = annotations.indices.last, annotations[i].kind == tool {
+            annotations[i].lineStyle = st
+        }
+        needsDisplay = true
+    }
+
+    private func applyArrowHead(_ h: ArrowHead) {
+        arrowHeadStyle = h
+        if let i = annotations.indices.last, annotations[i].kind == .arrow {
+            annotations[i].arrowHead = h
+        }
+        needsDisplay = true
+    }
+
+    private func applyFont(name: String, size: CGFloat) {
+        textFontName = name
+        textFontSize = size
+        if let i = annotations.indices.last, annotations[i].kind == .text {
+            annotations[i].fontName = name
+            annotations[i].fontSize = size
+        }
+        needsDisplay = true
+    }
+
+    /// 把参数条摆到工具栏下方（下方放不下就放上方），并按当前工具决定显示哪些控件
+    private func layoutOptionsBar() {
+        guard mode == .editing, !toolbarHidden, toolbarRect != .zero, tool != .number else {
+            optionsBar?.isHidden = true
+            return
+        }
+        let bar = ensureOptionsBar()
+        bar.configure(tool: tool, width: widthFor(tool), lineStyle: lineStyle,
+                      arrowHead: arrowHeadStyle, fontName: textFontName, fontSize: textFontSize)
+        let w = bar.frame.width
+        let below = toolbarRect.maxY + 6
+        var y = below
+        if below + ToolOptionsBar.height > bounds.maxY - 6 {
+            y = max(6, toolbarRect.minY - ToolOptionsBar.height - 6)
+        }
+        let x = min(max(8, toolbarRect.midX - w / 2), bounds.width - w - 8)
+        bar.frame = NSRect(x: x, y: y, width: w, height: ToolOptionsBar.height)
+        bar.isHidden = false
+        addSubview(bar)   // 保持最上层，别被别的画覆盖
     }
 
     // MARK: - 序号标记
@@ -1034,6 +1177,7 @@ final class OverlayView: NSView {
         a.color = Palette.colors[colorIndex]
         a.width = lineWidth
         addAnnotation(a)
+        layoutOptionsBar()
         needsDisplay = true
     }
 
@@ -1048,8 +1192,11 @@ final class OverlayView: NSView {
     private func beginTextInput(at p: NSPoint) {
         finishTextInput(commit: true)
         textAnchor = p
-        let f = NSTextField(frame: NSRect(x: p.x, y: p.y - 14, width: 220, height: 26))
-        f.font = .systemFont(ofSize: 18, weight: .semibold)
+        let f = NSTextField(frame: NSRect(x: p.x, y: p.y - textFontSize / 2 - 4,
+                                         width: max(220, textFontSize * 6), height: textFontSize + 12))
+        f.font = textFontName.isEmpty
+            ? .systemFont(ofSize: textFontSize, weight: .semibold)
+            : (NSFont(name: textFontName, size: textFontSize) ?? .systemFont(ofSize: textFontSize, weight: .semibold))
         f.textColor = Palette.colors[colorIndex]
         f.backgroundColor = NSColor.black.withAlphaComponent(0.35)
         f.isBordered = false
@@ -1078,6 +1225,8 @@ final class OverlayView: NSView {
             a.text = text
             a.color = Palette.colors[colorIndex]
             a.width = max(2, lineWidth)
+            a.fontSize = max(10, textFontSize)
+            a.fontName = textFontName
             addAnnotation(a)
         }
         needsDisplay = true
@@ -1128,10 +1277,8 @@ final class OverlayView: NSView {
         // 长图编辑 / 贴图编辑的底图本来就是静态的，再冻结一次只会把底图换成空画面（曾经就是这里把画布变空白）
         guard imageSource == nil, editTarget == nil else { return }
         guard selRect.width > 4, selRect.height > 4 else { return }
-        guard let img = renderRegion(selRect.intersection(bounds), withAnnotations: false),
-              let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        guard let img = renderRegion(selRect.intersection(bounds), withAnnotations: false) else { return }
         frozen = img
-        frozenPixelated = ScreenCapturer.pixelated(cg: cg, scale: pxScale)
     }
 
     /// 把某块屏幕区域渲染成图；includeAnnotations 决定要不要把标注画上去
@@ -1194,7 +1341,7 @@ final class OverlayView: NSView {
         ctx.scaleBy(x: 1, y: -1)
         ctx.translateBy(x: -r.minX, y: -r.minY)
         ImageDraw.upright(shot.cg, in: bounds)
-        AnnotationRenderer.draw(annotations, mosaicSource: shot.pixelated, imageFrame: bounds)
+        AnnotationRenderer.draw(annotations, mosaicSource: shot.image, imageFrame: bounds)
         NSGraphicsContext.restoreGraphicsState()
         guard let cg = ctx.makeImage() else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: r.width, height: r.height))
@@ -1221,7 +1368,7 @@ final class OverlayView: NSView {
         ctx.scaleBy(x: 1, y: -1)
         ctx.translateBy(x: -r.minX, y: -r.minY)
         ImageDraw.upright(f, in: selRect)
-        AnnotationRenderer.draw(annotations, mosaicSource: frozenPixelated, imageFrame: selRect)
+        AnnotationRenderer.draw(annotations, mosaicSource: frozen, imageFrame: selRect)
         NSGraphicsContext.restoreGraphicsState()
         guard let cg = ctx.makeImage() else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: r.width, height: r.height))
@@ -1331,9 +1478,9 @@ final class OverlayView: NSView {
             if let f = frozen {
                 // 有标注之后底图就是这张冻结图，拖动时是"这张图"在动，屏幕新内容不再进来
                 ImageDraw.upright(f, in: selRect)
-                AnnotationRenderer.draw(annotations, mosaicSource: frozenPixelated, imageFrame: selRect)
+                AnnotationRenderer.draw(annotations, mosaicSource: frozen, imageFrame: selRect)
                 if let d = drafting {
-                    AnnotationRenderer.draw([d], mosaicSource: frozenPixelated, imageFrame: selRect)
+                    AnnotationRenderer.draw([d], mosaicSource: frozen, imageFrame: selRect)
                 }
             } else {
                 AnnotationRenderer.draw(annotations, mosaicSource: mosaicSource, imageFrame: sourceFrame)

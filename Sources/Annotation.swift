@@ -28,6 +28,31 @@ enum Tool: Int, CaseIterable {
     }
 }
 
+/// 线条样式：实线 / 虚线
+enum LineStyle: Int {
+    case solid, dashed
+
+    var title: String { self == .solid ? "实线" : "虚线" }
+    var symbol: String { self == .solid ? "line.diagonal" : "line.diagonal.arrow" }
+}
+
+/// 箭头方向：右（终点）/ 左（起点）/ 双头 / 无箭头
+enum ArrowHead: Int, CaseIterable {
+    case end, start, both, none
+
+    var title: String {
+        switch self {
+        case .end: return "右箭头"
+        case .start: return "左箭头"
+        case .both: return "双箭头"
+        case .none: return "无箭头"
+        }
+    }
+
+    var hasEnd: Bool { self == .end || self == .both }
+    var hasStart: Bool { self == .start || self == .both }
+}
+
 struct Annotation {
     var kind: Tool
     var start: NSPoint
@@ -35,9 +60,18 @@ struct Annotation {
     var points: [NSPoint] = []
     var text: String = ""
     var color: NSColor = .systemRed
+    /// 线宽；马赛克用它当"颗粒大小"（每个马赛克块的边长，单位 pt）
     var width: CGFloat = 3
     /// 序号标记的编号（1、2、3…自动递增）
     var number: Int = 0
+    /// 实线 / 虚线（矩形、椭圆、箭头、画笔）
+    var lineStyle: LineStyle = .solid
+    /// 箭头方向（只有箭头用）
+    var arrowHead: ArrowHead = .end
+    /// 文字字号，<=0 时退回按线宽推算（兼容旧数据）
+    var fontSize: CGFloat = 0
+    /// 文字字体名，空串表示系统字体
+    var fontName: String = ""
 }
 
 enum Palette {
@@ -55,12 +89,14 @@ enum AnnotationRenderer {
             case .rect:
                 let r = normalized(a.start, a.end)
                 let path = NSBezierPath(roundedRect: r, xRadius: 3, yRadius: 3)
-                stroke(path, color: a.color, width: a.width)
+                stroke(path, color: a.color, width: a.width, dashed: a.lineStyle == .dashed)
             case .ellipse:
                 let r = normalized(a.start, a.end)
-                stroke(NSBezierPath(ovalIn: r), color: a.color, width: a.width)
+                stroke(NSBezierPath(ovalIn: r), color: a.color, width: a.width,
+                       dashed: a.lineStyle == .dashed)
             case .arrow:
-                drawArrow(from: a.start, to: a.end, color: a.color, width: a.width)
+                drawArrow(from: a.start, to: a.end, color: a.color, width: a.width,
+                          dashed: a.lineStyle == .dashed, head: a.arrowHead)
             case .pen:
                 guard a.points.count > 1 else { break }
                 let path = NSBezierPath()
@@ -69,11 +105,12 @@ enum AnnotationRenderer {
                 path.lineWidth = a.width
                 path.lineCapStyle = .round
                 path.lineJoinStyle = .round
+                if a.lineStyle == .dashed { path.setLineDash([max(4, a.width * 3), max(3, a.width * 2)], count: 2, phase: 0) }
                 a.color.setStroke()
                 path.stroke()
             case .text:
                 let attrs: [NSAttributedString.Key: Any] = [
-                    .font: NSFont.systemFont(ofSize: max(14, a.width * 6), weight: .semibold),
+                    .font: font(for: a),
                     .foregroundColor: a.color
                 ]
                 let s = NSString(string: a.text)
@@ -109,12 +146,9 @@ enum AnnotationRenderer {
                        withAttributes: attrs)
             case .mosaic:
                 let r = normalized(a.start, a.end)
-                // 取样源铺到整张图的位置，再用马赛克矩形剪裁：画面里就是这块被像素化
-                if let src = mosaicSource, let ctx = NSGraphicsContext.current {
-                    ctx.saveGraphicsState()
-                    NSBezierPath(rect: r).addClip()
-                    ImageDraw.upright(src, in: imageFrame)
-                    ctx.restoreGraphicsState()
+                if let src = mosaicSource,
+                   let cg = src.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                    drawMosaic(cg: cg, imageFrame: imageFrame, clip: r, block: a.width)
                 }
             }
             NSGraphicsContext.current?.restoreGraphicsState()
@@ -126,38 +160,100 @@ enum AnnotationRenderer {
                width: abs(a.x - b.x), height: abs(a.y - b.y))
     }
 
-    static func stroke(_ path: NSBezierPath, color: NSColor, width: CGFloat) {
+    static func stroke(_ path: NSBezierPath, color: NSColor, width: CGFloat, dashed: Bool = false) {
         path.lineWidth = width
         path.lineJoinStyle = .round
+        if dashed { path.setLineDash([max(4, width * 3), max(3, width * 2)], count: 2, phase: 0) }
         color.setStroke()
         path.stroke()
     }
 
-    static func drawArrow(from a: NSPoint, to b: NSPoint, color: NSColor, width: CGFloat) {
+    /// 文字用的字体：优先按字体名，其次系统字体；字号没有就用线宽推
+    static func font(for a: Annotation) -> NSFont {
+        let size = a.fontSize > 0 ? a.fontSize : max(14, a.width * 6)
+        if !a.fontName.isEmpty, let f = NSFont(name: a.fontName, size: size) { return f }
+        return NSFont.systemFont(ofSize: size, weight: .semibold)
+    }
+
+    /// 马赛克：把底图这一块缩到"颗粒"分辨率再放大贴回来，颗粒由 width 决定
+    static func drawMosaic(cg: CGImage, imageFrame: NSRect, clip r: NSRect, block: CGFloat) {
+        guard r.width > 1, r.height > 1,
+              imageFrame.width > 1, imageFrame.height > 1,
+              let ctx = NSGraphicsContext.current?.cgContext else { return }
+        let k = CGFloat(cg.width) / imageFrame.width
+        var src = CGRect(x: (r.minX - imageFrame.minX) * k,
+                         y: (r.minY - imageFrame.minY) * k,
+                         width: r.width * k, height: r.height * k).integral
+        // 越界的部分夹回图内（选区可能有一小截在屏幕外）
+        src = src.intersection(CGRect(x: 0, y: 0, width: CGFloat(cg.width), height: CGFloat(cg.height)))
+        guard src.width > 1, src.height > 1, let sub = cg.cropping(to: src) else { return }
+
+        let grain = max(3, block)
+        let bw = max(1, Int((r.width / grain).rounded(.up)))
+        let bh = max(1, Int((r.height / grain).rounded(.up)))
+        guard let small = CGContext(data: nil, width: bw, height: bh,
+                                    bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return }
+        small.interpolationQuality = .high
+        small.translateBy(x: 0, y: CGFloat(bh))
+        small.scaleBy(x: 1, y: -1)
+        small.draw(sub, in: CGRect(x: 0, y: 0, width: CGFloat(bw), height: CGFloat(bh)))
+        guard let tiny = small.makeImage() else { return }
+
+        ctx.saveGState()
+        ctx.clip(to: CGRect(x: r.minX, y: r.minY, width: r.width, height: r.height))
+        ImageDraw.upright(tiny, in: r, interpolation: .none)
+        ctx.restoreGState()
+    }
+
+    static func drawArrow(from a: NSPoint, to b: NSPoint, color: NSColor, width: CGFloat,
+                          dashed: Bool = false, head: ArrowHead = .end) {
         let dx = b.x - a.x, dy = b.y - a.y
         let len = sqrt(dx * dx + dy * dy)
         guard len > 2 else { return }
         let ux = dx / len, uy = dy / len
-        let head = max(10, width * 4.5)
-        let tip = b
-        let base = NSPoint(x: b.x - ux * head, y: b.y - uy * head)
-        let left = NSPoint(x: base.x - uy * head * 0.45, y: base.y + ux * head * 0.45)
-        let right = NSPoint(x: base.x + uy * head * 0.45, y: base.y - ux * head * 0.45)
+        let headLen = max(10, width * 4.5)
+        // 线要缩到箭头根部，别从三角里透出来
+        var tail = a
+        var tip = b
+        if head.hasEnd {
+            tip = NSPoint(x: b.x - ux * headLen * 0.85, y: b.y - uy * headLen * 0.85)
+        }
+        if head.hasStart {
+            tail = NSPoint(x: a.x + ux * headLen * 0.85, y: a.y + uy * headLen * 0.85)
+        }
+        if head == .none {
+            tail = a
+            tip = b
+        }
 
         let line = NSBezierPath()
-        line.move(to: a)
-        line.line(to: NSPoint(x: base.x + ux * head * 0.15, y: base.y + uy * head * 0.15))
+        line.move(to: tail)
+        line.line(to: tip)
         line.lineWidth = width
         line.lineCapStyle = .round
+        if dashed { line.setLineDash([max(4, width * 3), max(3, width * 2)], count: 2, phase: 0) }
         color.setStroke()
         line.stroke()
 
-        let headPath = NSBezierPath()
-        headPath.move(to: tip)
-        headPath.line(to: left)
-        headPath.line(to: right)
-        headPath.close()
+        if head.hasEnd { drawArrowHead(tip: b, ux: ux, uy: uy, len: headLen, color: color) }
+        if head.hasStart { drawArrowHead(tip: a, ux: -ux, uy: -uy, len: headLen, color: color) }
+    }
+
+    /// 箭头三角：tip 是尖，方向 (ux, uy) 指向尖的外侧
+    private static func drawArrowHead(tip: NSPoint, ux: CGFloat, uy: CGFloat,
+                                      len: CGFloat, color: NSColor) {
+        let base = NSPoint(x: tip.x - ux * len, y: tip.y - uy * len)
+        let left = NSPoint(x: base.x - uy * len * 0.45, y: base.y + ux * len * 0.45)
+        let right = NSPoint(x: base.x + uy * len * 0.45, y: base.y - ux * len * 0.45)
+        let p = NSBezierPath()
+        p.move(to: tip)
+        p.line(to: left)
+        p.line(to: right)
+        p.close()
         color.setFill()
-        headPath.fill()
+        p.fill()
     }
 }

@@ -1,9 +1,17 @@
 import AppKit
 
-/// 截屏历史：每次出图都留一份 PNG，最多 100 张，菜单里可以一键清空。
+/// 截屏历史：每次出图都留一份 PNG，最多 100 张、总量不超过 300MB，菜单里可以一键清空。
 enum History {
 
     static let maxCount = 100
+    /// 按容量兜底：长截图单张能到十几 MB，只按张数限制会越攒越大
+    /// 想临时改上限可用环境变量 SNIPSPOT_HISTORY_MAX_MB（也方便测试裁剪逻辑）
+    static var maxBytes: Int64 {
+        if let s = ProcessInfo.processInfo.environment["SNIPSPOT_HISTORY_MAX_MB"], let v = Int64(s), v > 0 {
+            return v * 1024 * 1024
+        }
+        return 300 * 1024 * 1024
+    }
 
     static var directory: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -37,6 +45,24 @@ enum History {
 
     static func count() -> Int { files().count }
 
+    /// 历史目录当前占用（字节）
+    static func totalBytes() -> Int64 {
+        let fm = FileManager.default
+        var sum: Int64 = 0
+        for url in files() {
+            let size = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            sum += Int64(size)
+        }
+        _ = fm
+        return sum
+    }
+
+    static func sizeText() -> String {
+        let bytes = totalBytes()
+        let mb = Double(bytes) / 1024 / 1024
+        return mb < 0.1 ? "< 0.1 MB" : String(format: "%.1f MB", mb)
+    }
+
     @discardableResult
     static func clear() -> Int {
         let fm = FileManager.default
@@ -45,11 +71,23 @@ enum History {
         return list.count
     }
 
-    private static func prune() {
-        let list = files()
-        guard list.count > maxCount else { return }
-        for url in list.dropFirst(maxCount) {
-            try? FileManager.default.removeItem(at: url)
+    /// 新→旧排序，先按张数裁，再按总容量从最旧的开始删
+    static func prune() {
+        let fm = FileManager.default
+        var list = files()
+        if list.count > maxCount {
+            for url in list.dropFirst(maxCount) { try? fm.removeItem(at: url) }
+            list = Array(list.prefix(maxCount))
+        }
+        var total: Int64 = 0
+        for url in list {
+            total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        guard total > maxBytes else { return }
+        for url in list.reversed() {          // 从最旧删起
+            guard total > maxBytes else { break }
+            let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            if (try? fm.removeItem(at: url)) != nil { total -= size }
         }
     }
 }

@@ -42,6 +42,7 @@ final class VideoEditor: NSObject, NSWindowDelegate {
     private var layerAddButtons: [NSButton] = []
     private let layerAddRow = NSView(frame: .zero)
     private let deleteButton = NSButton(title: "删除该图层", target: nil, action: nil)
+    private let copyVideoButton = NSButton(title: "拷贝视频", target: nil, action: nil)
     private var videoSize = CGSize(width: 16, height: 9)
 
     private var duration: Double = 0
@@ -161,6 +162,12 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         layerText.action = #selector(layerTextChanged)
         content.addSubview(layerText)
 
+        copyVideoButton.target = self
+        copyVideoButton.action = #selector(copyVideoTapped)
+        copyVideoButton.bezelStyle = .rounded
+        copyVideoButton.tag = 104
+        content.addSubview(copyVideoButton)
+
         deleteButton.target = self
         deleteButton.action = #selector(deleteLayerTapped)
         deleteButton.bezelStyle = .rounded
@@ -219,7 +226,7 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         _ = previewW
 
         var y = H - pad - 30
-        for v in content.subviews where [101, 102, 103].contains(v.tag) {
+        for v in content.subviews where [101, 102, 103, 104].contains(v.tag) {
             v.frame = NSRect(x: W - pad - panelW, y: y, width: panelW, height: 30)
             y -= 38
         }
@@ -442,6 +449,37 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         guard let i = selectedLayer, i < layers.count, layers[i].kind == .text else { return }
         layers[i].text = layerText.stringValue.isEmpty ? "文字" : layerText.stringValue
         refreshLayers()
+    }
+
+    @objc private func copyVideoTapped() {
+        Toast.show("正在合成视频…", duration: 1.4)
+        let built = VEComposition.build(asset: asset, trimStart: trimStart,
+                                        trimEnd: max(trimStart + 0.2, trimEnd), layers: layers)
+        let dest = VideoClipboard.tempURL()
+        MovieExporter.export(built: built, to: dest) { [weak self] err in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if let err { self.alert("拷贝失败", err); return }
+                if VideoClipboard.copy(dest) {
+                    Toast.show("已拷贝视频，去微信里 ⌘V 粘贴", duration: 2.6)
+                } else {
+                    self.alert("拷贝失败", "系统剪贴板没接收这个视频，可以改用「导出…」。")
+                }
+            }
+        }
+    }
+
+    func debugCopyVideo(done: @escaping (Bool, String) -> Void) {
+        let built = VEComposition.build(asset: asset, trimStart: trimStart,
+                                        trimEnd: max(trimStart + 0.2, trimEnd), layers: layers)
+        let dest = VideoClipboard.tempURL()
+        MovieExporter.export(built: built, to: dest) { err in
+            DispatchQueue.main.async {
+                if let err { done(false, err); return }
+                let ok = VideoClipboard.copy(dest)
+                done(ok, dest.path)
+            }
+        }
     }
 
     @objc private func deleteLayerTapped() {
@@ -915,5 +953,39 @@ enum GIFExporter {
                 completion("GIF 写入失败")
             }
         }
+    }
+}
+
+// MARK: - 剪贴板视频（微信直接粘）
+
+enum VideoClipboard {
+    /// 临时导出位置：~/Library/Application Support/SnipSpot/copy/
+    static func tempURL() -> URL {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SnipSpot/copy", isDirectory: true)
+        try? FileManager.default.createDirectory(at: base, withIntermediateDirectories: true)
+        // 只留最近 6 个，别把磁盘堆满
+        if let old = try? FileManager.default.contentsOfDirectory(at: base, includingPropertiesForKeys: [.contentModificationDateKey]) {
+            let sorted = old.sorted {
+                let a = (try? $0.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                let b = (try? $1.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate) ?? .distantPast
+                return a > b
+            }
+            for f in sorted.dropFirst(6) { try? FileManager.default.removeItem(at: f) }
+        }
+        let df = DateFormatter()
+        df.dateFormat = "yyyyMMdd-HHmmss"
+        return base.appendingPathComponent("SnipSpot \(df.string(from: Date())).mp4")
+    }
+
+    /// 以「文件 URL」形式放进剪贴板：微信、QQ、邮件都能直接 ⌘V 当视频发出去
+    @discardableResult
+    static func copy(_ url: URL) -> Bool {
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        let ok = pb.writeObjects([url as NSURL])
+        // 兼容还在读旧格式的 App
+        pb.setPropertyList([url.path], forType: NSPasteboard.PasteboardType("NSFilenamesPboardType"))
+        return ok
     }
 }

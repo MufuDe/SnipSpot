@@ -1125,17 +1125,19 @@ final class OverlayView: NSView {
 
     /// 把当前选区的画面（不含标注）锁成底图，同时备一份马赛克取样源
     private func lockFrozenContent() {
+        // 长图编辑 / 贴图编辑的底图本来就是静态的，再冻结一次只会把底图换成空画面（曾经就是这里把画布变空白）
+        guard imageSource == nil, editTarget == nil else { return }
         guard selRect.width > 4, selRect.height > 4 else { return }
         guard let img = renderRegion(selRect.intersection(bounds), withAnnotations: false),
               let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
         frozen = img
-        frozenPixelated = ScreenCapturer.pixelated(cg: cg, scale: 1)
+        frozenPixelated = ScreenCapturer.pixelated(cg: cg, scale: pxScale)
     }
 
     /// 把某块屏幕区域渲染成图；includeAnnotations 决定要不要把标注画上去
     private func renderRegion(_ r: NSRect, withAnnotations: Bool) -> NSImage? {
         guard r.width > 1, r.height > 1 else { return nil }
-        let s = shot.scale
+        let s = pxScale
         let pw = max(1, Int((r.width * s).rounded()))
         let ph = max(1, Int((r.height * s).rounded()))
         guard let ctx = CGContext(data: nil, width: pw, height: ph,
@@ -1150,9 +1152,16 @@ final class OverlayView: NSView {
         ctx.translateBy(x: 0, y: r.height)
         ctx.scaleBy(x: 1, y: -1)
         ctx.translateBy(x: -r.minX, y: -r.minY)
-        ImageDraw.upright(shot.cg, in: bounds)
+        // 底图跟着模式走：长图用 imageCG、贴图用 pinSource、实时截图才用 shot.cg
+        if let cg = imageCG {
+            ImageDraw.upright(cg, in: imageRect)
+        } else if let pin = pinSource {
+            ImageDraw.upright(pin, in: pinRect)
+        } else {
+            ImageDraw.upright(shot.cg, in: bounds)
+        }
         if withAnnotations {
-            AnnotationRenderer.draw(annotations, mosaicSource: shot.pixelated, imageFrame: bounds)
+            AnnotationRenderer.draw(annotations, mosaicSource: mosaicSource, imageFrame: sourceFrame)
         }
         NSGraphicsContext.restoreGraphicsState()
         guard let cg = ctx.makeImage() else { return nil }
@@ -1196,7 +1205,7 @@ final class OverlayView: NSView {
         finishTextInput(commit: true)
         let r = selRect.intersection(bounds)
         guard r.width > 1, r.height > 1, let f = frozen else { return nil }
-        let s = shot.scale
+        let s = pxScale
         let pw = max(1, Int((r.width * s).rounded()))
         let ph = max(1, Int((r.height * s).rounded()))
         guard let ctx = CGContext(data: nil, width: pw, height: ph,
@@ -1212,8 +1221,7 @@ final class OverlayView: NSView {
         ctx.scaleBy(x: 1, y: -1)
         ctx.translateBy(x: -r.minX, y: -r.minY)
         ImageDraw.upright(f, in: selRect)
-        AnnotationRenderer.draw(annotations, mosaicSource: frozenPixelated,
-                                imageFrame: NSRect(origin: .zero, size: selRect.size))
+        AnnotationRenderer.draw(annotations, mosaicSource: frozenPixelated, imageFrame: selRect)
         NSGraphicsContext.restoreGraphicsState()
         guard let cg = ctx.makeImage() else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: r.width, height: r.height))
@@ -1323,11 +1331,9 @@ final class OverlayView: NSView {
             if let f = frozen {
                 // 有标注之后底图就是这张冻结图，拖动时是"这张图"在动，屏幕新内容不再进来
                 ImageDraw.upright(f, in: selRect)
-                AnnotationRenderer.draw(annotations, mosaicSource: frozenPixelated,
-                                        imageFrame: NSRect(origin: .zero, size: selRect.size))
+                AnnotationRenderer.draw(annotations, mosaicSource: frozenPixelated, imageFrame: selRect)
                 if let d = drafting {
-                    AnnotationRenderer.draw([d], mosaicSource: frozenPixelated,
-                                            imageFrame: NSRect(origin: .zero, size: selRect.size))
+                    AnnotationRenderer.draw([d], mosaicSource: frozenPixelated, imageFrame: selRect)
                 }
             } else {
                 AnnotationRenderer.draw(annotations, mosaicSource: mosaicSource, imageFrame: sourceFrame)

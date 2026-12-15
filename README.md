@@ -125,6 +125,12 @@ assets/icon-1024.png       图标源图
 
 ## 更新记录
 
+### 1.8.4（2026-12-15）
+
+- 修：**每次重编译后 macOS 又要求一遍屏幕录制/辅助功能权限**。根因是 `tools/make-dmg.sh` 里跑的是 `DIST=1 ./build.sh`，会把本地那份 `SnipSpot.app` 覆盖成 ad-hoc 签名；而 ad-hoc 的 designated requirement 是 cdhash，等于每编译一次就变成"另一个 App"，TCC 只能重新问一遍。
+- 现在：`make-dmg.sh` 用 `APP_OUT=/tmp/SnipSpot-dist/...` 在临时目录做分发构建，**不再动本地 App**；本地构建固定用自签名证书 `SnipSpot Local Signing` 签名，requirement 是 `identifier "io.github.mufude.snipspot" and certificate root = H"cd1d…d7"`，两次构建完全一致，授权一次之后长期有效。
+- `build.sh` 现在会打印 designated requirement，并且如果拿到的还是 cdhash 式要求会显式警告；证书缺失时自动跑 `make-signing-cert.sh`。
+
 ### 1.8.3（2026-12-15）
 
 - 修：隐藏操作栏（空格）后仍能按 ⌘Z 撤销标注——隐藏态现在是**只读拖动态**，所有编辑入口全部关死（数字键换工具、⌘Z、拖动漫空白处、文字工具）。

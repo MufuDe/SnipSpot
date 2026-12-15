@@ -10,13 +10,17 @@ DMG_RW="/tmp/SnipSpot-rw.dmg"
 DMG_OUT="/tmp/SnipSpot-${VER}-universal.dmg"
 STAGE="/tmp/SnipSpot-dmg-stage"
 
-echo "==> 分发构建（ad-hoc 签名）"
-DIST=1 ./build.sh >/dev/null
+# 分发用 ad-hoc 签名，但**不能**覆盖本地那份证书签名的 App：
+# 本地 App 一旦变成 ad-hoc，TCC 的 designated requirement 就退回 cdhash，
+# 于是每次重编译 macOS 都要重新要一遍屏幕录制权限。
+echo "==> 分发构建（ad-hoc 签名，产物落在 /tmp，不动本地 SnipSpot.app）"
+DIST=1 APP_OUT=/tmp/SnipSpot-dist/SnipSpot.app ./build.sh >/dev/null
+rm -rf /tmp/SnipSpot-dist/Applications
 
 echo "==> 准备素材"
 rm -rf "$STAGE" "$DMG_RW" "$DMG_OUT"
 mkdir -p "$STAGE/.background"
-cp -R SnipSpot.app "$STAGE/"
+cp -R /tmp/SnipSpot-dist/SnipSpot.app "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 
 # 背景图：浅色 + 一句提示（没有字体的机器上跳过，不影响安装）
@@ -42,7 +46,7 @@ PY
 then echo "    背景图已生成"; else echo "    跳过背景图"; fi
 
 # 卷图标也用 App 图标，Finder 侧栏里看着统一
-cp SnipSpot.app/Contents/Resources/AppIcon.icns "$STAGE/.VolumeIcon.icns" 2>/dev/null || true
+cp /tmp/SnipSpot-dist/SnipSpot.app/Contents/Resources/AppIcon.icns "$STAGE/.VolumeIcon.icns" 2>/dev/null || true
 
 echo "==> 创建磁盘镜像"
 hdiutil create -srcfolder "$STAGE" -volname "$VOL" -fs HFS+ \
@@ -77,7 +81,7 @@ APPLESCRIPT
 sync
 sleep 1
 # Finder 有时会顺手清掉 .VolumeIcon.icns，这里补一次再打自定义图标标记
-cp SnipSpot.app/Contents/Resources/AppIcon.icns "$MOUNT_DIR/.VolumeIcon.icns" 2>/dev/null || true
+cp /tmp/SnipSpot-dist/SnipSpot.app/Contents/Resources/AppIcon.icns "$MOUNT_DIR/.VolumeIcon.icns" 2>/dev/null || true
 if [ -f "$MOUNT_DIR/.VolumeIcon.icns" ] && command -v SetFile >/dev/null; then
     SetFile -a C "$MOUNT_DIR" && echo "    卷图标已设置"
 fi

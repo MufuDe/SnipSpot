@@ -1083,6 +1083,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-pinshadow") {
+            // 贴一张纯白图，3 秒后走菜单同一条路径关掉阴影，方便外部截图前后对比
+            let img = NSImage(size: NSSize(width: 420, height: 120))
+            img.lockFocus()
+            NSColor.systemRed.setFill()
+            NSRect(x: 0, y: 0, width: 420, height: 120).fill()
+            img.unlockFocus()
+            PinManager.pin(image: img, at: NSPoint(x: 400, y: 480), screen: NSScreen.main!)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) {
+                print("初始：全局=\(Settings.pinShadow) 贴图=\(PinWindow.all.first?.showsShadow ?? false) hasShadow=\(PinWindow.all.first?.hasShadow ?? false)")
+                if let v = PinWindow.all.first?.contentView as? PinView {
+                    let items = v.buildContextMenu().items.map { "\($0.isSeparatorItem ? "---" : $0.title)[\($0.state == .on ? "✓" : " ")]" }
+                    print("右键菜单：" + items.joined(separator: " | "))
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.5) {
+                // 走单张图的那条路径（右键菜单同款），不动全局设置
+                PinWindow.all.first?.showsShadow = false
+                print("关阴影后：全局=\(Settings.pinShadow) 贴图=\(PinWindow.all.first?.showsShadow ?? false) hasShadow=\(PinWindow.all.first?.hasShadow ?? false)")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 7) {
+                for w in PinWindow.all { w.close() }
+                print("结束")
+                NSApp.terminate(nil)
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-pinui") {
             let img = NSImage(size: NSSize(width: 300, height: 160))
             PinManager.pin(image: img, at: NSPoint(x: 400, y: 400), screen: NSScreen.main!)
@@ -1273,6 +1300,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let disable = addItem(menu, "禁用快捷键", "disablehotkeys", #selector(toggleHotKeys))
         disable.state = hotKeysEnabled ? .off : .on
         addItem(menu, "显示屏幕提示", "hints", #selector(toggleHints))
+        let pinShadowItem = addItem(menu, "贴图带阴影", "pinshadow", #selector(togglePinShadow))
+        pinShadowItem.state = Settings.pinShadow ? .on : .off
         addItem(menu, "最近捕获数量…", "recentcount", #selector(configureRecentCount))
         menu.addItem(.separator())
 
@@ -1303,6 +1332,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menuRefs["clearhistory"]?.title = historyMenuTitle()
         menuRefs["disablehotkeys"]?.state = hotKeysEnabled ? .off : .on
         menuRefs["hints"]?.state = Settings.hintsEnabled ? .on : .off
+        menuRefs["pinshadow"]?.state = Settings.pinShadow ? .on : .off
         for item in delayMenu.items where item.isEnabled && !item.isSeparatorItem {
             item.state = (item.tag == Settings.captureDelay) ? .on : .off
         }
@@ -1405,6 +1435,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         if Settings.hintsEnabled {
             Toast.show("已开启屏幕提示")
         }
+    }
+
+    @objc private func togglePinShadow() {
+        let on = !Settings.pinShadow
+        PinWindow.applyShadowToAll(on)
+        Log.write("动作：贴图阴影 → \(on)（同时作用于 \(PinWindow.all.count) 张贴图）")
+        refreshMenu()
+        Toast.show(on ? "贴图阴影：开" : "贴图阴影：关", duration: 1.6)
     }
 
     @objc private func recordRegion() {

@@ -31,6 +31,15 @@ enum Settings {
         set { UserDefaults.standard.set(max(0, newValue), forKey: "captureDelay") }
     }
 
+    /// 贴图是否带阴影（默认开）。单张贴图可以在右键菜单里单独关掉
+    static var pinShadow: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: "pinShadow") == nil { return true }
+            return UserDefaults.standard.bool(forKey: "pinShadow")
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "pinShadow") }
+    }
+
     /// 上一次框选的区域（屏幕坐标，Cocoa 左下原点）
     static var lastRegion: [String: CGFloat]? {
         get { UserDefaults.standard.dictionary(forKey: "lastRegion") as? [String: CGFloat] }

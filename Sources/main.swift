@@ -21,6 +21,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     /// 菜单栏图标：与 App 图标同一母题（四个裁剪角 + 图钉），template 自动适配深浅色
     static func statusIcon() -> NSImage {
+        // 与 App 图标同一套图形：四角裁剪框 + 正中间图钉（45°，针尖朝左下），template 渲染
         let size = NSSize(width: 18, height: 18)
         let img = NSImage(size: size, flipped: false) { _ in
             NSColor.black.setStroke()
@@ -29,27 +30,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             path.lineWidth = 1.5
             path.lineCapStyle = .round
             path.lineJoinStyle = .round
-            let l: CGFloat = 2.2, r: CGFloat = 15.7, lo: CGFloat = 2.2, hi: CGFloat = 15.7
-            let arm: CGFloat = 4.2
-            // 左上
-            path.move(to: NSPoint(x: l, y: hi - arm)); path.line(to: NSPoint(x: l, y: hi)); path.line(to: NSPoint(x: l + arm, y: hi))
-            // 右上
-            path.move(to: NSPoint(x: r - arm, y: hi)); path.line(to: NSPoint(x: r, y: hi)); path.line(to: NSPoint(x: r, y: hi - arm))
-            // 左下
-            path.move(to: NSPoint(x: l, y: lo + arm)); path.line(to: NSPoint(x: l, y: lo)); path.line(to: NSPoint(x: l + arm, y: lo))
-            // 右下（短一点，给图钉让位，跟 App 图标一致）
-            let arm2: CGFloat = 3.4
-            path.move(to: NSPoint(x: r - arm2, y: lo)); path.line(to: NSPoint(x: r, y: lo)); path.line(to: NSPoint(x: r, y: lo + arm2))
+            let l: CGFloat = 2.0, r: CGFloat = 16.0, lo: CGFloat = 2.0, hi: CGFloat = 16.0
+            let arm: CGFloat = 4.0
+            for (cx, cy, sx, sy) in [(l, hi, 1.0, -1.0), (r, hi, -1.0, -1.0),
+                                     (l, lo, 1.0, 1.0), (r, lo, -1.0, 1.0)] {
+                path.move(to: NSPoint(x: cx + sx * arm, y: cy))
+                path.line(to: NSPoint(x: cx, y: cy))
+                path.line(to: NSPoint(x: cx, y: cy + sy * arm))
+            }
             path.stroke()
-            // 右下图钉：圆头 + 针，斜 45°（放在角内上方，针尖朝左下，跟 App 图标一致）
-            let hx: CGFloat = 13.0, hy: CGFloat = 8.7
-            let head = NSBezierPath(ovalIn: NSRect(x: hx - 1.9, y: hy - 1.9, width: 3.8, height: 3.8))
-            head.fill()
+
+            // 图钉：圆头 + 颈盘 + 针，整体 45° 指向左下
+            let hx: CGFloat = 10.1, hy: CGFloat = 10.0
+            NSBezierPath(ovalIn: NSRect(x: hx - 1.7, y: hy - 1.7, width: 3.4, height: 3.4)).fill()
+            let collar = NSBezierPath()
+            collar.lineWidth = 3.2
+            collar.lineCapStyle = .round
+            collar.move(to: NSPoint(x: hx - 0.2, y: hy - 0.5))
+            collar.line(to: NSPoint(x: hx - 0.85, y: hy - 1.15))
+            collar.stroke()
             let needle = NSBezierPath()
-            needle.lineWidth = 1.6
+            needle.lineWidth = 1.3
             needle.lineCapStyle = .round
-            needle.move(to: NSPoint(x: hx - 0.8, y: hy - 0.8))
-            needle.line(to: NSPoint(x: 9.9, y: 4.4))
+            needle.move(to: NSPoint(x: hx - 0.9, y: hy - 1.2))
+            needle.line(to: NSPoint(x: 6.0, y: 5.9))
             needle.stroke()
             return true
         }

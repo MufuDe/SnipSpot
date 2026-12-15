@@ -237,6 +237,15 @@ final class OverlayView: NSView {
             return
         }
         if mode == .selecting { needsDisplay = true }
+        updateHiddenCursor(p)
+        // 工具栏悬停 → 出中文提示
+        if mode == .editing {
+            let idx = hitToolbar(p)
+            if idx != hoveredItem {
+                hoveredItem = idx
+                needsDisplay = true
+            }
+        }
         updateHoverRect(at: p)
         // 松手后：鼠标移进建议的窗口就用窗口，移回自己框的范围就用自己框的
         if mode == .selecting, scrollOnRelease, suggestRect != nil, countdownLeft > 0 {
@@ -296,6 +305,20 @@ final class OverlayView: NSView {
             }
             if imageSource != nil, event.modifierFlags.contains(.shift) {
                 panFrom = (p, imageRect)
+                return
+            }
+            // 隐藏操作栏后：进入"纯拖动"状态——不能画标注、不能选工具，
+            // 选区里按住就整体挪，边上还是能拉，点选区外面不响应（不毁掉已有标注）
+            if toolbarHidden {
+                if editTarget == nil, let h = hitResizeHandle(p) {
+                    resizeHandle = h
+                    resizeBase = selRect
+                    return
+                }
+                if selRect.insetBy(dx: -1, dy: -1).contains(p) {
+                    moveBase = (p, selRect)
+                    NSCursor.closedHand.set()
+                }
                 return
             }
             // 四角/四边中点拉伸（贴图编辑时不提供）
@@ -848,7 +871,7 @@ final class OverlayView: NSView {
             default: break
             }
         }
-        if let ch = event.charactersIgnoringModifiers,
+        if !toolbarHidden, let ch = event.charactersIgnoringModifiers,
            let n = Int(ch), n >= 1, n <= Tool.allCases.count {
             tool = Tool(rawValue: n - 1)!
             needsDisplay = true
@@ -923,6 +946,12 @@ final class OverlayView: NSView {
     private var moveHover = false
 
     enum ResizeHandle { case tl, t, tr, l, r, bl, b, br }
+
+    private func updateHiddenCursor(_ p: NSPoint) {
+        guard mode == .editing, toolbarHidden, editTarget == nil else { return }
+        if selRect.insetBy(dx: -1, dy: -1).contains(p) { NSCursor.openHand.set() }
+        else { NSCursor.arrow.set() }
+    }
 
     private func hitToolbar(_ p: NSPoint) -> Int? {
         guard mode == .editing, !toolbarHidden, toolbarRect.contains(p) else { return nil }
@@ -2053,6 +2082,41 @@ final class OverlayView: NSView {
         (info as NSString).draw(at: NSPoint(x: bg.minX + 6, y: bg.minY + 3), withAttributes: attrs)
     }
 
+    /// 每个工具按钮的中文名（悬停提示用）
+    private func label(for kind: ToolbarItem.Kind) -> String {
+        switch kind {
+        case .tool(let t): return t.title
+        case .color(let i): return "颜色 \(i + 1)"
+        case .undo: return "撤销 (⌘Z)"
+        case .copy: return "复制 (⌘C)"
+        case .save: return "保存 (⌘S)"
+        case .pin: return "贴图 (⌘T)"
+        case .close: return "关闭 (Esc)"
+        }
+    }
+
+    private func drawTooltip() {
+        guard let index = hoveredItem, index < toolbarItems.count else { return }
+        let item = toolbarItems[index]
+        let text = label(for: item.kind)
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .medium),
+            .foregroundColor: NSColor.white
+        ]
+        let ts = (text as NSString).size(withAttributes: attrs)
+        var y = item.rect.minY - ts.height - 12
+        if y < 2 { y = item.rect.maxY + 8 }
+        let bg = NSRect(x: item.rect.midX - (ts.width + 16) / 2, y: y,
+                        width: ts.width + 16, height: ts.height + 8)
+        NSColor(srgbRed: 0.1, green: 0.11, blue: 0.13, alpha: 0.94).setFill()
+        NSBezierPath(roundedRect: bg, xRadius: 5, yRadius: 5).fill()
+        NSColor.white.withAlphaComponent(0.14).setStroke()
+        let border = NSBezierPath(roundedRect: bg, xRadius: 5, yRadius: 5)
+        border.lineWidth = 1
+        border.stroke()
+        (text as NSString).draw(at: NSPoint(x: bg.minX + 8, y: y + 4), withAttributes: attrs)
+    }
+
     private func drawToolbar() {
         guard toolbarRect != .zero, !toolbarHidden else { return }
         let bg = NSBezierPath(roundedRect: toolbarRect, xRadius: 9, yRadius: 9)
@@ -2100,6 +2164,7 @@ final class OverlayView: NSView {
                 drawSymbol("xmark", in: item.rect, color: NSColor.systemRed)
             }
         }
+        drawTooltip()
     }
 
     private func drawSymbol(_ name: String, in rect: NSRect, color: NSColor) {

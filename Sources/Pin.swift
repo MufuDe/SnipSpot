@@ -162,7 +162,6 @@ final class PinWindow: NSWindow, NSWindowDelegate {
 
 final class PinView: NSView {
     var image: NSImage
-    var cornerRadius: CGFloat = 4
 
     init(image: NSImage) {
         self.image = image
@@ -175,14 +174,13 @@ final class PinView: NSView {
     override var acceptsFirstResponder: Bool { true }
 
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5),
-                                xRadius: cornerRadius, yRadius: cornerRadius)
+        // 贴图不做圆角：直角裁切，画面跟截图原区域一模一样
+        let path = NSBezierPath(rect: bounds.insetBy(dx: 0.5, dy: 0.5))
         path.addClip()
         ImageDraw.upright(image, in: bounds)
         if (window as? PinWindow)?.isSelected == true {
             NSColor.controlAccentColor.withAlphaComponent(0.95).setStroke()
-            let border = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1),
-                                      xRadius: cornerRadius, yRadius: cornerRadius)
+            let border = NSBezierPath(rect: bounds.insetBy(dx: 1, dy: 1))
             border.lineWidth = 2
             border.stroke()
         } else {
@@ -389,7 +387,7 @@ enum PinManager {
         let img = NSImage(size: size)
         img.lockFocus()
         NSColor.textBackgroundColor.setFill()
-        NSBezierPath(roundedRect: NSRect(origin: .zero, size: size), xRadius: 8, yRadius: 8).fill()
+        NSBezierPath(rect: NSRect(origin: .zero, size: size)).fill()
         attributed.draw(with: NSRect(x: 16, y: 14, width: size.width - 32, height: size.height - 28),
                         options: [.usesLineFragmentOrigin, .usesFontLeading])
         img.unlockFocus()

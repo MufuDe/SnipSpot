@@ -1032,10 +1032,12 @@ final class OverlayView: NSView {
     private func commitPin() {
         rememberRegion()
         guard let img = renderResult() else { controller.cancel(); return }
-        History.add(img)
+        let historyURL = History.add(img)
         if let target = editTarget {
             controller.finish(message: nil)
             target.setImage(img)
+            // 重新编辑后画面变了，历史里是新文件，现场记录也跟着挂到新文件上
+            target.historyKey = historyURL?.lastPathComponent
             return
         }
         // selRect 是"窗口内 flipped 坐标"（左上为原点、y 向下），
@@ -1044,7 +1046,7 @@ final class OverlayView: NSView {
         let frame = shot.screen.frame
         let origin = NSPoint(x: frame.minX + r.minX, y: frame.maxY - r.maxY)
         controller.finish(message: nil)
-        PinManager.pin(image: img, at: origin, screen: shot.screen)
+        PinManager.pin(image: img, at: origin, screen: shot.screen, history: historyURL)
     }
 
     // MARK: - 绘制

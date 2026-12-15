@@ -86,4 +86,4 @@ hdiutil detach "$MOUNT_DIR" -quiet || hdiutil detach "$MOUNT_DIR" -force -quiet
 echo "==> 压缩"
 hdiutil convert "$DMG_RW" -format UDZO -imagekey zlib-level=9 -o "$DMG_OUT" >/dev/null
 rm -rf "$DMG_RW" "$STAGE"
-echo "==> 完成：$DMG_OUT（$(du -h "$DMG_OUT" | cut -f1)）"
+echo "==> 完成：${DMG_OUT}（$(du -h "$DMG_OUT" | cut -f1)）"

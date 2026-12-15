@@ -879,7 +879,7 @@ final class OverlayView: NSView {
             case "c": commitCopy(); return true
             case "s": commitSave(); return true
             case "t", "p": commitPin(); return true
-            case "z": undo(); return true
+            case "z": if !toolbarHidden { undo() }; return true
             default: break
             }
         }

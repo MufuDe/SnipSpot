@@ -29,24 +29,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             path.lineWidth = 1.5
             path.lineCapStyle = .round
             path.lineJoinStyle = .round
-            let l: CGFloat = 2.4, r: CGFloat = 15.6, t: CGFloat = 2.4, b: CGFloat = 15.6
-            let arm: CGFloat = 4.0
+            let l: CGFloat = 2.2, r: CGFloat = 15.7, lo: CGFloat = 2.2, hi: CGFloat = 15.7
+            let arm: CGFloat = 4.2
             // 左上
-            path.move(to: NSPoint(x: l, y: t + arm)); path.line(to: NSPoint(x: l, y: t)); path.line(to: NSPoint(x: l + arm, y: t))
+            path.move(to: NSPoint(x: l, y: hi - arm)); path.line(to: NSPoint(x: l, y: hi)); path.line(to: NSPoint(x: l + arm, y: hi))
             // 右上
-            path.move(to: NSPoint(x: r - arm, y: t)); path.line(to: NSPoint(x: r, y: t)); path.line(to: NSPoint(x: r, y: t + arm))
+            path.move(to: NSPoint(x: r - arm, y: hi)); path.line(to: NSPoint(x: r, y: hi)); path.line(to: NSPoint(x: r, y: hi - arm))
             // 左下
-            path.move(to: NSPoint(x: l, y: b - arm)); path.line(to: NSPoint(x: l, y: b)); path.line(to: NSPoint(x: l + arm, y: b))
+            path.move(to: NSPoint(x: l, y: lo + arm)); path.line(to: NSPoint(x: l, y: lo)); path.line(to: NSPoint(x: l + arm, y: lo))
+            // 右下（短一点，给图钉让位，跟 App 图标一致）
+            let arm2: CGFloat = 3.4
+            path.move(to: NSPoint(x: r - arm2, y: lo)); path.line(to: NSPoint(x: r, y: lo)); path.line(to: NSPoint(x: r, y: lo + arm2))
             path.stroke()
-            // 右下：图钉（头 + 针），替代第四个角
-            let hx: CGFloat = 12.6, hy: CGFloat = 12.0
+            // 右下图钉：圆头 + 针，斜 45°（放在角内上方，针尖朝左下，跟 App 图标一致）
+            let hx: CGFloat = 13.0, hy: CGFloat = 8.7
             let head = NSBezierPath(ovalIn: NSRect(x: hx - 1.9, y: hy - 1.9, width: 3.8, height: 3.8))
             head.fill()
             let needle = NSBezierPath()
-            needle.lineWidth = 1.3
+            needle.lineWidth = 1.6
             needle.lineCapStyle = .round
-            needle.move(to: NSPoint(x: hx - 0.6, y: hy - 0.6))
-            needle.line(to: NSPoint(x: 9.2, y: 9.2))
+            needle.move(to: NSPoint(x: hx - 0.8, y: hy - 0.8))
+            needle.line(to: NSPoint(x: 9.9, y: 4.4))
             needle.stroke()
             return true
         }
@@ -81,6 +84,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
            i + 1 < CommandLine.arguments.count,
            let secs = Double(CommandLine.arguments[i + 1]) {
             DispatchQueue.main.asyncAfter(deadline: .now() + secs) { NSApp.terminate(nil) }
+        }
+        if CommandLine.arguments.contains("--dump-status") {
+            let img = AppDelegate.statusIcon()
+            let rep = NSImage(size: NSSize(width: 144, height: 144))
+            rep.lockFocus()
+            NSColor(srgbRed: 0.12, green: 0.13, blue: 0.18, alpha: 1).setFill()
+            NSRect(x: 0, y: 0, width: 144, height: 144).fill()
+            img.draw(in: NSRect(x: 12, y: 12, width: 120, height: 120))
+            rep.unlockFocus()
+            if let tiff = rep.tiffRepresentation, let bmp = NSBitmapImageRep(data: tiff),
+               let png = bmp.representation(using: .png, properties: [:]) {
+                try? png.write(to: URL(fileURLWithPath: "/tmp/status_icon.png"))
+                print("写好了 /tmp/status_icon.png")
+            }
+            NSApp.terminate(nil)
+            return
         }
         if CommandLine.arguments.contains("--stress") {
             var cycle = 0
@@ -502,6 +521,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ed.debugExportMP4(URL(fileURLWithPath: "/tmp/ed_speed.mp4")) { err in
                     print("速度/冻结 MP4：\(err ?? "成功")")
                     NSApp.terminate(nil)
+                }
+            }
+            return
+        }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-copyvideo") {
+            let path = CommandLine.arguments[safe: i + 1] ?? "/tmp/ed_test.mp4"
+            VideoEditor.open(URL(fileURLWithPath: path))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                guard let ed = VideoEditor.debugFirst else { NSApp.terminate(nil); return }
+                ed.debugSetTrim(0.2, 2.4)
+                ed.debugAddLayers([(.text, 0.3, 1.5)])
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    Self.shot("/tmp/copy_ui.png")
+                    ed.debugCopyVideo { ok, info in
+                        print("拷贝结果=\(ok)  文件=\(info)")
+                        let pb = NSPasteboard.general
+                        print("剪贴板类型=\(pb.types?.map { $0.rawValue } ?? [])")
+                        if let urls = pb.readObjects(forClasses: [NSURL.self], options: nil) as? [NSURL] {
+                            print("剪贴板文件=\(urls.map { $0.path ?? "" })")
+                        }
+                        NSApp.terminate(nil)
+                    }
                 }
             }
             return

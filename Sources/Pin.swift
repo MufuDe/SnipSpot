@@ -12,6 +12,19 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     /// 贴图被整体隐藏/换组时，缩略图也得跟着藏
     var minimapAllowed = true
 
+    /// 这张贴图是否带阴影：默认跟随全局设置，右键可以单独改
+    var showsShadow = true {
+        didSet {
+            guard showsShadow != oldValue else { return }
+            hasShadow = showsShadow
+            // 透明无边框窗口改 hasShadow 后，系统不一定立刻重算合成，手动催一下
+            invalidateShadow()
+            contentView?.needsDisplay = true
+            displayIfNeeded()
+            orderFront(nil)
+        }
+    }
+
     var isSelected = false {
         didSet { contentView?.needsDisplay = true }
     }
@@ -108,7 +121,8 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         isReleasedWhenClosed = false
         isOpaque = false
         backgroundColor = .clear
-        hasShadow = true
+        showsShadow = Settings.pinShadow
+        hasShadow = showsShadow
         level = .floating
         collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         isMovableByWindowBackground = true
@@ -121,6 +135,12 @@ final class PinWindow: NSWindow, NSWindowDelegate {
 
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
+
+    /// 菜单栏总开关：改默认值，并把屏幕上的贴图一起改过来
+    static func applyShadowToAll(_ on: Bool) {
+        Settings.pinShadow = on
+        for pin in PinWindow.all { pin.showsShadow = on }
+    }
 
     func windowDidResignKey(_ notification: Notification) {
         if PinWindow.selected === self {
@@ -212,13 +232,22 @@ final class PinView: NSView {
         window?.performDrag(with: event)
     }
 
-    override func rightMouseDown(with event: NSEvent) {
+    /// 右键菜单：抽出来方便调试时逐项核对
+    func buildContextMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(withTitle: "复制图片", action: #selector(copyToPasteboard), keyEquivalent: "").target = self
         menu.addItem(withTitle: "保存为 PNG…", action: #selector(saveImage), keyEquivalent: "").target = self
         menu.addItem(.separator())
+        let shadowItem = menu.addItem(withTitle: "显示阴影", action: #selector(toggleShadow), keyEquivalent: "")
+        shadowItem.target = self
+        shadowItem.state = (window as? PinWindow)?.showsShadow == true ? .on : .off
+        menu.addItem(.separator())
         menu.addItem(withTitle: "关闭", action: #selector(closePin), keyEquivalent: "").target = self
-        NSMenu.popUpContextMenu(menu, with: event, for: self)
+        return menu
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        NSMenu.popUpContextMenu(buildContextMenu(), with: event, for: self)
     }
 
     @objc func copyToPasteboard() {
@@ -237,6 +266,14 @@ final class PinView: NSView {
         if panel.runModal() == .OK, let url = panel.url {
             try? data.write(to: url)
         }
+    }
+
+    @objc func toggleShadow(_ sender: NSMenuItem) {
+        guard let pin = window as? PinWindow else { return }
+        pin.showsShadow.toggle()
+        sender.state = pin.showsShadow ? .on : .off
+        Toast.show(pin.showsShadow ? "这张贴图已打开阴影" : "这张贴图已关闭阴影",
+                   near: NSPoint(x: pin.frame.midX, y: pin.frame.minY - 40), duration: 1.6)
     }
 
     @objc func closePin() {

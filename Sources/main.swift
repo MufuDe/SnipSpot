@@ -1284,6 +1284,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
             return
+        } else if CommandLine.arguments.contains("--test-hiddendrag") {
+            CaptureController.shared.startDemo(editMode: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                guard let ov = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first else {
+                    print("没有覆盖层"); NSApp.terminate(nil); return
+                }
+                let before = ov.debugSelRect
+                let n0 = ov.debugAnnCount
+                ov.debugPressSpace()
+                print("空格后 hidden=\(ov.debugToolbarHidden) frozen=\(ov.debugFrozen)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                    let c = NSPoint(x: before.midX, y: before.midY)
+                    ov.debugSyntheticDrag(from: c, to: NSPoint(x: c.x - 140, y: c.y + 90))
+                    let after = ov.debugSelRect
+                    print("拖动: 前=\(before) 后=\(after) 位移=(\(after.minX - before.minX), \(after.minY - before.minY))")
+                    print("标注数 拖动前=\(n0) 拖动后=\(ov.debugAnnCount)（应该相等，说明隐藏后画不出东西）")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                        Self.shot("/tmp/hd_drag.png")
+                        ov.debugPressSpace()
+                        print("再按空格 hidden=\(ov.debugToolbarHidden) frozen=\(ov.debugFrozen) 标注=\(ov.debugAnnCount)")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            Self.shot("/tmp/hd_back.png")
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+            return
         } else if CommandLine.arguments.contains("--demo-edit") {
             CaptureController.shared.startDemo(editMode: true)
         } else if CommandLine.arguments.contains("--test-number") {

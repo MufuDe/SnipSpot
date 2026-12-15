@@ -275,6 +275,13 @@ final class OverlayView: NSView {
             quadMouseDown(at: p)
             return
         }
+        // 还没开始截：在已有框里按下去就是挪这个框（外面拖才是重新框）
+        if mode == .selecting, selRect.width > 4, selRect.height > 4,
+           selRect.contains(p), !scrollOnRelease {
+            moveBase = (p, selRect)
+            NSCursor.closedHand.set()
+            return
+        }
         // 滚动捕获待开始状态：单击框内就直接开跑（用当前生效的那个框）
         if mode == .selecting, scrollOnRelease, suggestRect != nil, countdownLeft > 0,
            selRect.width > 3, selRect.insetBy(dx: -1, dy: -1).contains(p) {
@@ -429,6 +436,13 @@ final class OverlayView: NSView {
             r.origin.y = base.rect.minY + (p.y - base.mouse.y)
             r.origin.x = max(-r.width * 0.25, min(bounds.width - r.width * 0.75, r.origin.x))
             r.origin.y = max(-r.height * 0.25, min(bounds.height - r.height * 0.75, r.origin.y))
+            if frozen != nil {
+                // 内容跟着框走：标注一起平移，取消隐藏后位置才对得上
+                let sx = r.minX - selRect.minX, sy = r.minY - selRect.minY
+                if sx != 0 || sy != 0 {
+                    for i in annotations.indices { shiftAnnotation(i, dx: sx, dy: sy) }
+                }
+            }
             selRect = r
             layoutToolbar()
             needsDisplay = true
@@ -856,9 +870,7 @@ final class OverlayView: NSView {
             return false
         }
         if event.keyCode == 49 { // 空格
-            toolbarHidden.toggle()
-            layoutToolbar()
-            needsDisplay = true
+            toggleToolbarHidden()
             return true
         }
         if event.keyCode == 36 || event.keyCode == 76 { commitCopy(); return true }
@@ -940,6 +952,32 @@ final class OverlayView: NSView {
     private(set) var toolbarRect: NSRect = .zero
     /// 空格隐藏工具栏（再按一次回来）
     private var toolbarHidden = false
+    /// 隐藏工具栏后冻结的"这张图"：拖动时整张图跟着走（而不是露出底下的桌面）
+    private var frozen: NSImage?
+
+    /// 空格：收起 / 展开操作栏。收起时把当前选区内容冻结成一张图
+    private func toggleToolbarHidden() {
+        if textField != nil { finishTextInput(commit: true) }
+        drafting = nil
+        if toolbarHidden {
+            frozen = nil
+            layoutToolbar()
+        } else {
+            frozen = (selRect.width > 4 && selRect.height > 4) ? renderResult() : nil
+        }
+        toolbarHidden.toggle()
+        needsDisplay = true
+    }
+
+    /// 把一条标注整体平移
+    private func shiftAnnotation(_ i: Int, dx: CGFloat, dy: CGFloat) {
+        annotations[i].start.x += dx; annotations[i].start.y += dy
+        annotations[i].end.x += dx; annotations[i].end.y += dy
+        for k in annotations[i].points.indices {
+            annotations[i].points[k].x += dx
+            annotations[i].points[k].y += dy
+        }
+    }
     private var resizeHandle: ResizeHandle?
     private var resizeBase: NSRect = .zero
     private var moveBase: (mouse: NSPoint, rect: NSRect)?
@@ -1069,6 +1107,17 @@ final class OverlayView: NSView {
     }
 
     func renderResult() -> NSImage? {
+        if let f = frozen {
+            let r = selRect.intersection(bounds)
+            guard r.width > 1, r.height > 1 else { return nil }
+            let out = NSImage(size: r.size)
+            out.lockFocus()
+            NSGraphicsContext.current?.imageInterpolation = .high
+            f.draw(in: NSRect(origin: .zero, size: r.size),
+                   from: NSRect(origin: .zero, size: f.size), operation: .copy, fraction: 1)
+            out.unlockFocus()
+            return out
+        }
         if imageSource != nil { return renderImageResult() }
         if editTarget != nil { return renderPinResult() }
         finishTextInput(commit: true)
@@ -1200,9 +1249,14 @@ final class OverlayView: NSView {
         if mode == .editing {
             ctx.saveGraphicsState()
             NSBezierPath(rect: selRect).addClip()
-            AnnotationRenderer.draw(annotations, mosaicSource: mosaicSource, imageFrame: sourceFrame)
-            if let d = drafting {
-                AnnotationRenderer.draw([d], mosaicSource: mosaicSource, imageFrame: sourceFrame)
+            if let f = frozen {
+                // 隐藏操作栏后整块显示冻结图，所以拖动时是"这张图"在动
+                ImageDraw.upright(f, in: selRect)
+            } else {
+                AnnotationRenderer.draw(annotations, mosaicSource: mosaicSource, imageFrame: sourceFrame)
+                if let d = drafting {
+                    AnnotationRenderer.draw([d], mosaicSource: mosaicSource, imageFrame: sourceFrame)
+                }
             }
             ctx.restoreGraphicsState()
             drawSelectionFrame()
@@ -1610,6 +1664,8 @@ final class OverlayView: NSView {
     }
 
     var debugSelRect: NSRect { selRect }
+    var debugAnnCount: Int { annotations.count }
+    var debugFrozen: Bool { frozen != nil }
     var debugPillRect: NSRect { movePillRect(for: selRect) }
     var debugToolbarHidden: Bool { toolbarHidden }
     func debugPressSpace() {

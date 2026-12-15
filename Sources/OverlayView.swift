@@ -195,7 +195,7 @@ final class OverlayView: NSView {
                            end: NSPoint(x: rect.minX + 220, y: rect.minY + 160))
         a.color = .systemRed
         a.width = 3
-        annotations.append(a)
+        addAnnotation(a)
         var b = Annotation(kind: .arrow, start: NSPoint(x: rect.minX + 260, y: rect.minY + 200),
                            end: NSPoint(x: rect.minX + 420, y: rect.minY + 90))
         b.color = .systemBlue
@@ -205,7 +205,7 @@ final class OverlayView: NSView {
         t.text = "文字标注"
         t.color = .systemYellow
         t.width = 3
-        annotations.append(t)
+        addAnnotation(t)
         layoutToolbar()
         window?.makeFirstResponder(self)
         needsDisplay = true
@@ -340,7 +340,7 @@ final class OverlayView: NSView {
                 NSCursor.closedHand.set()
                 return
             }
-            if editTarget == nil {
+            if editTarget == nil, frozen == nil {   // 底图锁住后尺寸也不给改（会把图拉变形）
                 let parts = sizeChipParts(for: selRect)
                 if parts.button.contains(p) {
                     showRatioMenu(from: parts.button)
@@ -376,6 +376,7 @@ final class OverlayView: NSView {
             // 点在选区外：重新框选
             mode = .selecting
             annotations.removeAll()
+            releaseFrozen()
             selRect = .zero
             startPoint = p
             needsDisplay = true
@@ -523,9 +524,9 @@ final class OverlayView: NSView {
                 let r = AnnotationRenderer.normalized(d.start, d.end)
                 let valid = d.kind == .pen ? d.points.count > 2 : (r.width > 3 || r.height > 3)
                 if valid {
-                    annotations.append(d)
+                    addAnnotation(d)
                 } else if d.kind == .mosaic, r.width > 1 {
-                    annotations.append(d)
+                    addAnnotation(d)
                 }
                 needsDisplay = true
             }
@@ -894,7 +895,20 @@ final class OverlayView: NSView {
 
     private func undo() {
         if !annotations.isEmpty { annotations.removeLast() }
+        // 标注全撤掉就放掉底图，回到"拖动即重新框选"
+        if annotations.isEmpty { releaseFrozen() }
         needsDisplay = true
+    }
+
+    /// 加一条标注。第一条标注落下时顺手把底图锁住——之后屏幕内容再变也不影响这张图
+    private func addAnnotation(_ a: Annotation) {
+        annotations.append(a)
+        if frozen == nil { lockFrozenContent() }
+    }
+
+    private func releaseFrozen() {
+        frozen = nil
+        frozenPixelated = nil
     }
 
     // MARK: - 工具栏
@@ -952,22 +966,21 @@ final class OverlayView: NSView {
     private(set) var toolbarRect: NSRect = .zero
     /// 空格隐藏工具栏（再按一次回来）
     private var toolbarHidden = false
-    /// 隐藏工具栏后的冻结图：仅在**已经有标注**时生成。
-    /// 有标注 → 整张图跟着框走（标注不能和底下的新画面错位）；
-    /// 没标注 → 不冻结，拖动就是重新框选（和按空格之前的手感一致，也是系统截图的行为）
+    /// 冻结底图：**一旦画过标注就生成**，内容是当时选区的画面（不含标注）。
+    /// 之后不管收起还是展开操作栏、怎么拖框，底图都锁死在这张图上，不会换成屏幕新内容；
+    /// 没标注时为空——那时拖动就是重新框选，底下内容照常跟着换。
     private var frozen: NSImage?
+    /// frozen 的马赛克取样源（坐标空间与 frozen 一致，画的时候铺到 selRect）
+    private var frozenPixelated: NSImage?
 
     /// 空格：收起 / 展开操作栏。收起时把当前选区内容冻结成一张图
     private func toggleToolbarHidden() {
         if textField != nil { finishTextInput(commit: true) }
         drafting = nil
         if toolbarHidden {
-            frozen = nil
-            layoutToolbar()
-        } else {
-            // 没标注就别冻结：隐藏工具栏后拖动 = 重新框一块，底下内容照常跟着换
-            let canFreeze = selRect.width > 4 && selRect.height > 4 && !annotations.isEmpty
-            frozen = canFreeze ? renderResult() : nil
+            layoutToolbar()          // 展开：底图照旧锁着，不因为展开就换回屏幕内容
+        } else if frozen == nil && !annotations.isEmpty {
+            lockFrozenContent()      // 第一次画了标注才需要锁底图
         }
         toolbarHidden.toggle()
         needsDisplay = true
@@ -1020,7 +1033,7 @@ final class OverlayView: NSView {
         a.number = n
         a.color = Palette.colors[colorIndex]
         a.width = lineWidth
-        annotations.append(a)
+        addAnnotation(a)
         needsDisplay = true
     }
 
@@ -1065,7 +1078,7 @@ final class OverlayView: NSView {
             a.text = text
             a.color = Palette.colors[colorIndex]
             a.width = max(2, lineWidth)
-            annotations.append(a)
+            addAnnotation(a)
         }
         needsDisplay = true
     }
@@ -1092,17 +1105,17 @@ final class OverlayView: NSView {
                            end: NSPoint(x: selRect.minX + 240, y: selRect.minY + 160))
         a.color = .systemRed
         a.width = 4
-        annotations.append(a)
+        addAnnotation(a)
         var t = Annotation(kind: .text, start: NSPoint(x: selRect.minX + 40, y: selRect.minY + 200), end: .zero)
         t.text = "方向测试 ABC"
         t.color = .systemBlue
         t.width = 3
-        annotations.append(t)
+        addAnnotation(t)
         var m = Annotation(kind: .mosaic, start: NSPoint(x: selRect.minX + 300, y: selRect.minY + 240),
                            end: NSPoint(x: selRect.minX + 460, y: selRect.minY + 340))
         m.color = .black
         m.width = 3
-        annotations.append(m)
+        addAnnotation(m)
     }
 
     /// 调试：走真正的"贴图"路径，用来核对贴图窗口位置
@@ -1110,18 +1123,44 @@ final class OverlayView: NSView {
         commitPin()
     }
 
-    func renderResult() -> NSImage? {
-        if let f = frozen {
-            let r = selRect.intersection(bounds)
-            guard r.width > 1, r.height > 1 else { return nil }
-            let out = NSImage(size: r.size)
-            out.lockFocus()
-            NSGraphicsContext.current?.imageInterpolation = .high
-            f.draw(in: NSRect(origin: .zero, size: r.size),
-                   from: NSRect(origin: .zero, size: f.size), operation: .copy, fraction: 1)
-            out.unlockFocus()
-            return out
+    /// 把当前选区的画面（不含标注）锁成底图，同时备一份马赛克取样源
+    private func lockFrozenContent() {
+        guard selRect.width > 4, selRect.height > 4 else { return }
+        guard let img = renderRegion(selRect.intersection(bounds), withAnnotations: false),
+              let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+        frozen = img
+        frozenPixelated = ScreenCapturer.pixelated(cg: cg, scale: 1)
+    }
+
+    /// 把某块屏幕区域渲染成图；includeAnnotations 决定要不要把标注画上去
+    private func renderRegion(_ r: NSRect, withAnnotations: Bool) -> NSImage? {
+        guard r.width > 1, r.height > 1 else { return nil }
+        let s = shot.scale
+        let pw = max(1, Int((r.width * s).rounded()))
+        let ph = max(1, Int((r.height * s).rounded()))
+        guard let ctx = CGContext(data: nil, width: pw, height: ph,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        let ns = NSGraphicsContext(cgContext: ctx, flipped: true)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ns
+        ctx.scaleBy(x: s, y: s)
+        ctx.translateBy(x: 0, y: r.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.translateBy(x: -r.minX, y: -r.minY)
+        ImageDraw.upright(shot.cg, in: bounds)
+        if withAnnotations {
+            AnnotationRenderer.draw(annotations, mosaicSource: shot.pixelated, imageFrame: bounds)
         }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let cg = ctx.makeImage() else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: r.width, height: r.height))
+    }
+
+    func renderResult() -> NSImage? {
+        if frozen != nil { return renderFrozenResult() }
         if imageSource != nil { return renderImageResult() }
         if editTarget != nil { return renderPinResult() }
         finishTextInput(commit: true)
@@ -1147,6 +1186,34 @@ final class OverlayView: NSView {
         ctx.translateBy(x: -r.minX, y: -r.minY)
         ImageDraw.upright(shot.cg, in: bounds)
         AnnotationRenderer.draw(annotations, mosaicSource: shot.pixelated, imageFrame: bounds)
+        NSGraphicsContext.restoreGraphicsState()
+        guard let cg = ctx.makeImage() else { return nil }
+        return NSImage(cgImage: cg, size: NSSize(width: r.width, height: r.height))
+    }
+
+    /// 有冻结底图时的导出：底图 + 标注（标注仍在 view 坐标里，所以画布以选区左上为原点）
+    private func renderFrozenResult() -> NSImage? {
+        finishTextInput(commit: true)
+        let r = selRect.intersection(bounds)
+        guard r.width > 1, r.height > 1, let f = frozen else { return nil }
+        let s = shot.scale
+        let pw = max(1, Int((r.width * s).rounded()))
+        let ph = max(1, Int((r.height * s).rounded()))
+        guard let ctx = CGContext(data: nil, width: pw, height: ph,
+                                  bitsPerComponent: 8, bytesPerRow: 0,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { return nil }
+        let ns = NSGraphicsContext(cgContext: ctx, flipped: true)
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = ns
+        ctx.scaleBy(x: s, y: s)
+        ctx.translateBy(x: 0, y: r.height)
+        ctx.scaleBy(x: 1, y: -1)
+        ctx.translateBy(x: -r.minX, y: -r.minY)
+        ImageDraw.upright(f, in: selRect)
+        AnnotationRenderer.draw(annotations, mosaicSource: frozenPixelated,
+                                imageFrame: NSRect(origin: .zero, size: selRect.size))
         NSGraphicsContext.restoreGraphicsState()
         guard let cg = ctx.makeImage() else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: r.width, height: r.height))
@@ -1254,8 +1321,14 @@ final class OverlayView: NSView {
             ctx.saveGraphicsState()
             NSBezierPath(rect: selRect).addClip()
             if let f = frozen {
-                // 隐藏操作栏后整块显示冻结图，所以拖动时是"这张图"在动
+                // 有标注之后底图就是这张冻结图，拖动时是"这张图"在动，屏幕新内容不再进来
                 ImageDraw.upright(f, in: selRect)
+                AnnotationRenderer.draw(annotations, mosaicSource: frozenPixelated,
+                                        imageFrame: NSRect(origin: .zero, size: selRect.size))
+                if let d = drafting {
+                    AnnotationRenderer.draw([d], mosaicSource: frozenPixelated,
+                                            imageFrame: NSRect(origin: .zero, size: selRect.size))
+                }
             } else {
                 AnnotationRenderer.draw(annotations, mosaicSource: mosaicSource, imageFrame: sourceFrame)
                 if let d = drafting {
@@ -1579,6 +1652,10 @@ final class OverlayView: NSView {
 
         if mode == .editing, editTarget != nil {
             // 贴图编辑：只留边框，不给把手和尺寸角标（尺寸由贴图自己拖角改）
+        } else if mode == .editing, frozen != nil {
+            // 底图锁住后框就是一整张图：不放把手（拉了会和标注错位），只留"拖动"抓手
+            drawMovePill(selRect)
+            drawSizeLabel(selRect)
         } else if mode == .editing {
             // 8 个把手（四角 + 四边中点）
             let hs = handlePoints(selRect)
@@ -1615,7 +1692,8 @@ final class OverlayView: NSView {
     }
 
     private func hitResizeHandle(_ p: NSPoint) -> ResizeHandle? {
-        guard mode == .editing else { return nil }
+        // 底图锁住之后框就是一整张图：拉伸会把图和标注拉错位，直接不给边角手柄
+        guard mode == .editing, frozen == nil else { return nil }
         let list: [(ResizeHandle, NSPoint)] = [
             (.tl, NSPoint(x: selRect.minX, y: selRect.minY)),
             (.t,  NSPoint(x: selRect.midX, y: selRect.minY)),

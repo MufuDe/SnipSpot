@@ -20,15 +20,17 @@ enum History {
         return dir
     }
 
-    static func add(_ image: NSImage) {
-        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return }
+    @discardableResult
+    static func add(_ image: NSImage) -> URL? {
+        guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
         let rep = NSBitmapImageRep(cgImage: cg)
-        guard let data = rep.representation(using: .png, properties: [:]) else { return }
+        guard let data = rep.representation(using: .png, properties: [:]) else { return nil }
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd-HHmmss-SSS"
         let url = directory.appendingPathComponent("SnipSpot-\(fmt.string(from: Date())).png")
         try? data.write(to: url)
         prune()
+        return url
     }
 
     static func files() -> [URL] {
@@ -78,6 +80,7 @@ enum History {
         if list.count > maxCount {
             for url in list.dropFirst(maxCount) { try? fm.removeItem(at: url) }
             list = Array(list.prefix(maxCount))
+            PinRecords.prune(existing: Set(list.map { $0.lastPathComponent }))
         }
         var total: Int64 = 0
         for url in list {
@@ -89,5 +92,6 @@ enum History {
             let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
             if (try? fm.removeItem(at: url)) != nil { total -= size }
         }
+        PinRecords.prune(existing: Set(files().map { $0.lastPathComponent }))
     }
 }

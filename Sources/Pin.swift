@@ -12,6 +12,11 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     /// 贴图被整体隐藏/换组时，缩略图也得跟着藏
     var minimapAllowed = true
 
+    /// 这张图对应截屏历史里的哪个文件（用来记住位置/阴影，点「最近捕获」时原样贴回）
+    var historyKey: String? {
+        didSet { saveState() }
+    }
+
     /// 这张贴图是否带阴影：默认跟随全局设置，右键可以单独改
     var showsShadow = true {
         didSet {
@@ -22,6 +27,7 @@ final class PinWindow: NSWindow, NSWindowDelegate {
             contentView?.needsDisplay = true
             displayIfNeeded()
             orderFront(nil)
+            saveState()
         }
     }
 
@@ -136,6 +142,12 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
+    /// 把「贴在哪、带不带阴影」记到这张图对应的历史记录上
+    func saveState() {
+        guard let key = historyKey else { return }
+        PinRecords.save(key, origin: frame.origin, shadow: showsShadow)
+    }
+
     /// 菜单栏总开关：改默认值，并把屏幕上的贴图一起改过来
     static func applyShadowToAll(_ on: Bool) {
         Settings.pinShadow = on
@@ -154,6 +166,7 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     }
 
     func windowWillClose(_ notification: Notification) {
+        saveState()
         minimap?.orderOut(nil)
         minimap = nil
         PinWindow.all.removeAll { $0 === self }
@@ -285,8 +298,9 @@ enum PinManager {
     static private(set) var currentGroup = 0
     static private(set) var pinsHidden = false
 
-    static func pin(image: NSImage, at point: NSPoint, screen: NSScreen) {
+    static func pin(image: NSImage, at point: NSPoint, screen: NSScreen, history: URL? = nil) {
         let w = PinWindow(image: image, origin: point, group: currentGroup, screen: screen)
+        w.historyKey = history?.lastPathComponent
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(w.contentView)
         NSApp.activate(ignoringOtherApps: true)
@@ -305,6 +319,41 @@ enum PinManager {
         Toast.show("双击贴图可关闭 · 右键有更多操作",
                    near: NSPoint(x: frame.midX, y: y),
                    duration: 4.0)
+    }
+
+    /// 点「最近捕获」：按上次关闭时的位置和阴影原样贴回，缩放回到 1:1（画面尺寸 = 图片尺寸）
+    @discardableResult
+    static func pinRecent(_ url: URL) -> Bool {
+        guard let img = NSImage(contentsOf: url) else { return false }
+        let key = url.lastPathComponent
+        let rec = PinRecords.get(key)
+        let screen = NSScreen.screens.first { s in
+            guard let rec else { return false }
+            return s.visibleFrame.insetBy(dx: -8, dy: -8).contains(NSPoint(x: rec.x, y: rec.y))
+        } ?? NSScreen.main!
+
+        var origin: NSPoint
+        if let rec {
+            origin = NSPoint(x: rec.x, y: rec.y)
+        } else {
+            // 没有记录（比如很久以前截的）：放在这块屏幕正中
+            let vf = screen.visibleFrame
+            origin = NSPoint(x: vf.midX - img.size.width / 2, y: vf.midY - img.size.height / 2)
+        }
+        // 别让贴图整块跑到屏幕外
+        let vf = screen.visibleFrame
+        origin.x = max(vf.minX + 8, min(origin.x, vf.maxX - min(img.size.width, vf.width) - 8))
+        origin.y = max(vf.minY + 8, min(origin.y, vf.maxY - min(img.size.height, vf.height) - 8))
+
+        let w = PinWindow(image: img, origin: origin, group: currentGroup, screen: screen)
+        w.historyKey = key
+        w.showsShadow = rec?.shadow ?? Settings.pinShadow
+        w.makeKeyAndOrderFront(nil)
+        w.makeFirstResponder(w.contentView)
+        w.select()
+        NSApp.activate(ignoringOtherApps: true)
+        Log.write("动作：重新贴图 \(key)（原点 \(origin.x), \(origin.y)，阴影 \(w.showsShadow)）")
+        return true
     }
 
     /// F3：把剪贴板里的图片或文字贴到屏幕上

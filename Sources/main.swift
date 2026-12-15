@@ -1083,6 +1083,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-repin") {
+            // 1) 造图入历史 2) 贴在 (320,520)、关掉阴影 3) 关闭 4) 按「最近捕获」重新贴回 5) 核对
+            let img = NSImage(size: NSSize(width: 300, height: 180))
+            img.lockFocus()
+            NSColor.systemTeal.setFill()
+            NSRect(x: 0, y: 0, width: 300, height: 180).fill()
+            NSColor.white.setFill()
+            NSRect(x: 10, y: 10, width: 60, height: 40).fill()   // 当作"标注"，验证保留
+            img.unlockFocus()
+            guard let url = History.add(img) else { print("历史写入失败"); NSApp.terminate(nil); return }
+            print("历史文件：\(url.lastPathComponent)")
+            PinManager.pin(image: img, at: NSPoint(x: 320, y: 520), screen: NSScreen.main!, history: url)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                guard let pin = PinWindow.all.last else { print("没贴出来"); NSApp.terminate(nil); return }
+                pin.setFrameOrigin(NSPoint(x: 360, y: 470))     // 假装用户拖过
+                pin.debugZoom(1.6)                              // 假装用户缩放过
+                pin.showsShadow = false
+                pin.close()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    let rec = PinRecords.get(url.lastPathComponent)
+                    print("记录：\(String(describing: rec))")
+                    let ok = PinManager.pinRecent(url)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        if let p = PinWindow.all.last {
+                            print("重新贴回：成功=\(ok) frame=\(p.frame) 阴影=\(p.showsShadow) 尺寸=\(p.image.size)")
+                        } else {
+                            print("重新贴回失败")
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            for w in PinWindow.all { w.close() }
+                            // 清掉测试留下的历史与记录
+                            try? FileManager.default.removeItem(at: url)
+                            PinRecords.remove(url.lastPathComponent)
+                            print("结束")
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-pinshadow") {
             // 贴一张纯白图，3 秒后走菜单同一条路径关掉阴影，方便外部截图前后对比
             let img = NSImage(size: NSSize(width: 420, height: 120))
@@ -1500,9 +1541,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                    : "延时 \(sender.tag) 秒：截屏前会等这么久，滚动捕获也按这个时间等")
     }
 
+    /// 点「最近捕获」＝把那张图按上次关闭时的位置和阴影重新贴回屏幕
     @objc private func openRecent(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
-        NSWorkspace.shared.open(url)
+        if !PinManager.pinRecent(url) {
+            Toast.show("这张图读不出来了，改成用默认程序打开", duration: 2.4)
+            NSWorkspace.shared.open(url)
+        }
     }
 
     /// 「清空截屏历史（12 张 · 8.4 MB）」——把占用摆出来，用户才知道该不该清
@@ -1546,6 +1591,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 recentMenu.addItem(item)
             }
             recentMenu.addItem(.separator())
+            let hint = NSMenuItem(title: "点条目 = 按原位重新贴回", action: nil, keyEquivalent: "")
+            hint.isEnabled = false
+            recentMenu.addItem(hint)
             let folder = NSMenuItem(title: "打开历史文件夹", action: #selector(openHistoryFolder),
                                     keyEquivalent: "")
             folder.target = self

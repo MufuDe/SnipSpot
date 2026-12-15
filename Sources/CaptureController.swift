@@ -157,6 +157,7 @@ final class CaptureController {
         active = true
         NSApp.activate(ignoringOtherApps: true)
         present([shot]) { view in
+            view.quadRequested = false   // 打开图片编辑时别再进四点模式
             view.configureForImage(img)
         }
     }
@@ -191,6 +192,7 @@ final class CaptureController {
                 return
             }
             self.present([shot]) { view in
+                view.quadRequested = false   // 贴图编辑不要套四点模式
                 let sf = shot.screen.frame
                 let pf = pin.frame
                 let rect = NSRect(x: pf.minX - sf.minX,

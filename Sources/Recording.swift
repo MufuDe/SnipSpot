@@ -42,9 +42,12 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
     func start() {
         state = .recording
+        // 选区对齐到像素网格：宽高都取偶数像素，sourceRect 与输出尺寸严格同比例
+        let pxW0 = max(2, Int((rect.width * scale).rounded()) & ~1)
+        let pxH0 = max(2, Int((rect.height * scale).rounded()) & ~1)
         var cfgRect = rect
-        cfgRect.size.width = max(2, (rect.width * scale).rounded() / scale)
-        cfgRect.size.height = max(2, (rect.height * scale).rounded() / scale)
+        cfgRect.size.width = CGFloat(pxW0) / scale
+        cfgRect.size.height = CGFloat(pxH0) / scale
 
         SCShareableContent.getExcludingDesktopWindows(false, onScreenWindowsOnly: true) { content, error in
             guard let content else {
@@ -68,20 +71,19 @@ final class RecordingSession: NSObject, SCStreamOutput, SCStreamDelegate {
 
             let filter = SCContentFilter(display: display, excludingWindows: exclude)
             let cfg = SCStreamConfiguration()
-            let pxW = Int((cfgRect.width * self.scale).rounded())
-            let pxH = Int((cfgRect.height * self.scale).rounded())
-            cfg.width = max(2, pxW - pxW % 2)
-            cfg.height = max(2, pxH - pxH % 2)
+            cfg.width = pxW0
+            cfg.height = pxH0
             cfg.minimumFrameInterval = CMTime(value: 1, timescale: 30)
             cfg.queueDepth = 6
             cfg.showsCursor = true
             cfg.capturesAudio = false
             cfg.pixelFormat = kCVPixelFormatType_32BGRA
             cfg.scalesToFit = false
-            cfg.sourceRect = CGRect(x: cfgRect.minX - self.screen.frame.minX,
-                                    y: self.screen.frame.maxY - cfgRect.maxY,
-                                    width: cfgRect.width,
-                                    height: cfgRect.height)
+            // sourceRect 用点、左上原点；起始点也吸到像素网格，避免半像素导致的模糊/偏移
+            let originXpt = ((cfgRect.minX - self.screen.frame.minX) * self.scale).rounded() / self.scale
+            let originYpt = ((self.screen.frame.maxY - cfgRect.maxY) * self.scale).rounded() / self.scale
+            cfg.sourceRect = CGRect(x: originXpt, y: originYpt,
+                                    width: cfgRect.width, height: cfgRect.height)
 
             let stream = SCStream(filter: filter, configuration: cfg, delegate: self)
             do {
@@ -401,8 +403,9 @@ final class RecordingOverlay: NSWindow {
         contentView = view
         view.onStart = { [weak self] rect in
             guard let self else { return }
+            // 覆盖层视图是 flipped（左上原点），这里要换成全屏的左下原点坐标
             let global = NSRect(x: self.host.frame.minX + rect.minX,
-                                y: self.host.frame.minY + rect.minY,
+                                y: self.host.frame.maxY - rect.maxY,
                                 width: rect.width, height: rect.height)
             RecordingOverlay.startRecording(screen: self.host, rect: global)
         }

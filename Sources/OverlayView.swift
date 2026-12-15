@@ -80,6 +80,7 @@ final class OverlayView: NSView {
     private var quadMode = false
     private var quadPoints: [NSPoint] = []
     private var quadDragIndex: Int?
+    private var quadMoveFrom: (mouse: NSPoint, points: [NSPoint])?
     private var quadActive = 0
     private var quadOutSize = CGSize(width: 100, height: 100)
     private var quadPreview: NSImage?
@@ -376,6 +377,19 @@ final class OverlayView: NSView {
         if quadMode {
             if let i = quadDragIndex {
                 moveQuadPoint(i, to: p)
+            } else if let base = quadMoveFrom {
+                var dx = p.x - base.mouse.x
+                var dy = p.y - base.mouse.y
+                // 不让整个四边形被拖出屏幕
+                let xs = base.points.map { $0.x + dx }, ys = base.points.map { $0.y + dy }
+                if xs.min()! < 0 { dx -= xs.min()! }
+                if xs.max()! > bounds.width { dx -= xs.max()! - bounds.width }
+                if ys.min()! < 0 { dy -= ys.min()! }
+                if ys.max()! > bounds.height { dy -= ys.max()! - bounds.height }
+                quadPoints = base.points.map { NSPoint(x: $0.x + dx, y: $0.y + dy) }
+                quadPreviewDirty = true
+                renderQuadPreview(force: false)
+                needsDisplay = true
             }
             return
         }
@@ -433,8 +447,10 @@ final class OverlayView: NSView {
     override func mouseUp(with event: NSEvent) {
         let p = convert(event.locationInWindow, from: nil)
         if quadMode {
-            if quadDragIndex != nil {
+            if quadDragIndex != nil || quadMoveFrom != nil {
                 quadDragIndex = nil
+                quadMoveFrom = nil
+                NSCursor.openHand.set()
                 renderQuadPreview(force: true)
             }
             needsDisplay = true
@@ -2182,22 +2198,63 @@ extension OverlayView {
         if quadResetRect.contains(p) { resetQuadPoints(); return }
         if quadOkRect.contains(p) { commitPerspective(); return }
         if quadBarRect.contains(p) { return }
-        // 离哪个角最近就抓哪个（15pt 内）
+        // 离哪个角最近就抓哪个（半径放宽到 22pt，比画出来的圆大一圈，好抓）
         var best: (Int, CGFloat)?
         for (i, q) in quadPoints.enumerated() {
             let d = hypot(p.x - q.x, p.y - q.y)
-            if d <= 15, best == nil || d < best!.1 { best = (i, d) }
+            if d <= 22, best == nil || d < best!.1 { best = (i, d) }
         }
         if let b = best {
             quadDragIndex = b.0
             quadActive = b.0
+            Log.write("四点：按住角点 \(b.0 + 1) at \(Int(p.x)),\(Int(p.y))")
             needsDisplay = true
+            return
         }
+        // 点在四边形里（含边线附近）：整体拖动这个四边形
+        if quadPathContains(p) || distanceToQuadEdge(p) <= 10 {
+            quadMoveFrom = (p, quadPoints)
+            NSCursor.closedHand.set()
+            Log.write("四点：整体拖动，从 \(Int(p.x)),\(Int(p.y))")
+            return
+        }
+        Log.write("四点：点了空白 \(Int(p.x)),\(Int(p.y))")
+    }
+
+    /// 点是否落在四边形内部
+    private func quadPathContains(_ p: NSPoint) -> Bool {
+        var inside = false
+        var j = 3
+        for i in 0..<4 {
+            let a = quadPoints[i], b = quadPoints[j]
+            if (a.y > p.y) != (b.y > p.y),
+               p.x < (b.x - a.x) * (p.y - a.y) / (b.y - a.y) + a.x {
+                inside.toggle()
+            }
+            j = i
+        }
+        return inside
+    }
+
+    /// 点到四条边的最近距离
+    private func distanceToQuadEdge(_ p: NSPoint) -> CGFloat {
+        var best = CGFloat.greatestFiniteMagnitude
+        for i in 0..<4 {
+            let a = quadPoints[i], b = quadPoints[(i + 1) % 4]
+            let dx = b.x - a.x, dy = b.y - a.y
+            let len2 = dx * dx + dy * dy
+            var t: CGFloat = 0
+            if len2 > 0.001 { t = max(0, min(1, ((p.x - a.x) * dx + (p.y - a.y) * dy) / len2)) }
+            let q = NSPoint(x: a.x + dx * t, y: a.y + dy * t)
+            best = min(best, hypot(p.x - q.x, p.y - q.y))
+        }
+        return best
     }
 
     fileprivate func updateQuadCursor(at p: NSPoint) {
-        let near = quadPoints.contains { hypot(p.x - $0.x, p.y - $0.y) <= 15 }
-        if near { NSCursor.openHand.set() } else { NSCursor.crosshair.set() }
+        if quadMoveFrom != nil { return }
+        let near = quadPoints.contains { hypot(p.x - $0.x, p.y - $0.y) <= 22 }
+        if near || quadPathContains(p) { NSCursor.openHand.set() } else { NSCursor.crosshair.set() }
     }
 
     private func moveQuadPoint(_ i: Int, to p: NSPoint) {
@@ -2303,19 +2360,20 @@ extension OverlayView {
     fileprivate func drawQuadMode() {
         guard let ctx = NSGraphicsContext.current else { return }
         ctx.imageInterpolation = .high
-        ImageDraw.upright(shot.cg, in: bounds)
 
-        // 四边形以外压暗（真·任意四边形，不是矩形）
         let path = NSBezierPath()
         path.move(to: quadPoints[0])
         for q in quadPoints.dropFirst() { path.line(to: q) }
         path.close()
         path.lineJoinStyle = .round
-        let mask = NSBezierPath(rect: bounds)
-        mask.append(path.reversed)
-        mask.windingRule = .evenOdd
-        NSColor.black.withAlphaComponent(0.45).setFill()
-        mask.fill()
+
+        // 四边形以外不露屏幕内容：整屏先铺黑，四边形里才画截图
+        NSColor.black.setFill()
+        NSBezierPath(rect: bounds).fill()
+        ctx.saveGraphicsState()
+        path.addClip()
+        ImageDraw.upright(shot.cg, in: bounds)
+        ctx.restoreGraphicsState()
 
         // 四边形边线
         NSColor.systemPurple.setStroke()
@@ -2414,7 +2472,7 @@ extension OverlayView {
     }
 
     private func drawQuadHint() {
-        let text = "拖动 4 个角对齐要拉直的区域（顺序：左上、右上、右下、左下）· Tab / 1-4 换点 · 方向键微调 · R 重选 · ⏎ 校正 · Esc 退出"
+        let text = "拖 4 个角对齐要拉直的四角 · 拖四边形内部可整体移动 · Tab/1-4 换点 · 方向键微调 · R 重选 · ⏎ 校正 · Esc 退出"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12, weight: .medium),
             .foregroundColor: NSColor.white.withAlphaComponent(0.92)

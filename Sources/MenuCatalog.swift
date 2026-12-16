@@ -56,6 +56,7 @@ enum MenuCatalog {
         Section(key: "system", title: "权限与诊断", note: "排查问题用，默认全开", items: [
             Item(id: "stdfn", title: "把 F1/F3 设为标准功能键…", shortcut: nil),
             Item(id: "diag", title: "快捷键诊断…", shortcut: nil),
+            Item(id: "selfcheck", title: "自检…", shortcut: nil),
             Item(id: "perm", title: "检查屏幕录制权限…", shortcut: nil),
             Item(id: "about", title: "关于 SnipSpot", shortcut: nil)
         ])

@@ -236,6 +236,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-selfcheck") {
+            let items = Diagnostics.run()
+            print(Diagnostics.report(items))
+            print("—— 结构化摘要 ——")
+            for it in items {
+                print("\(it.title)|ok=\(it.ok.map { $0 ? "1" : "0" } ?? "-")|fix=\(it.fix?.title ?? "无")")
+            }
+            exit(0)
+        }
+        if CommandLine.arguments.contains("--test-selfcheck-window") {
+            // 只用来本机核对窗口布局：把自检窗打开，5 秒后截图脚本自己去截
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                DiagnosticsWindowController.show()
+            }
+        }
         if CommandLine.arguments.contains("--test-export") {
             CaptureController.shared.start(mode: .normal)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {
@@ -1565,6 +1580,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             addItem(menu, "把 F1/F3 设为标准功能键…", "stdfn", #selector(setStandardFunctionKeys))
         case "diag":
             addItem(menu, "快捷键诊断…", "diag", #selector(showDiagnostics))
+        case "selfcheck":
+            addItem(menu, "自检…", "selfcheck", #selector(showSelfCheck))
         case "perm":
             addItem(menu, "检查屏幕录制权限…", "perm", #selector(checkPermission))
         case "about":
@@ -1964,6 +1981,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                   let url = URL(string: "x-apple.systempreferences:com.apple.Keyboard-Settings.extension") {
             NSWorkspace.shared.open(url)
         }
+    }
+
+    @objc private func showSelfCheck() {
+        DiagnosticsWindowController.show()
     }
 
     @objc private func checkPermission() {

@@ -116,15 +116,39 @@ Sources/
   Recording.swift          录屏（ScreenCaptureKit）
   VideoEditor.swift        视频编辑器（裁剪、GIF / MP4 导出、拷贝视频）
   VideoLayers.swift        编辑器图层与逐帧合成
+  Diagnostics.swift        自检：环境 / 屏幕 / 权限 / 真截一张图 / 编码 / OCR / 贴图 / 历史 / 崩溃
+  DiagnosticsWindow.swift  自检窗口（结果可复制、可另存，带「去修它」按钮）
   MenuCatalog.swift        菜单栏分区与「哪些项可配」的定义
   SettingsWindow.swift     设置窗口（通用 / 菜单栏 / 关于）
   History.swift            截屏历史（PNG，最多 50 张）
 assets/icon-1024.png       图标源图
 ```
 
-调试用启动参数：`--demo` `--demo-edit` `--selftest` `--test-flow` `--dump-menu` `--quit-after N` `--test-hover x y`；环境变量 `SNIPSPOT_TRACE=1` 会把收到的每个按键写进日志。
+调试用启动参数：`--test-selfcheck`（命令行跑一遍自检并打印）`--test-selfcheck-window`（直接开自检窗）`--demo` `--demo-edit` `--selftest` `--test-flow` `--dump-menu` `--quit-after N` `--test-hover x y`；环境变量 `SNIPSPOT_TRACE=1` 会把收到的每个按键写进日志。
 
 ## 更新记录
+
+### 1.11.5（2026-12-16）
+
+**菜单栏多了「自检…」，和 Windows 侧同一套思路。**
+
+九项检查，每项都**真做一次**，不是只问 API：
+
+| 检查 | 真跑的是什么 |
+| --- | --- |
+| 环境 | 版本 + build、macOS 版本、是否 Apple Silicon、**是否在 Rosetta 下跑**（会明显变慢）、内存、数据目录、签名 identifier 与证书名 |
+| 屏幕 | 每块屏的 point 尺寸、**像素尺寸与缩放倍率**、原点、工作区高度 |
+| 权限 | 屏幕录制、辅助功能；改完要退出重开这一点直接写在结果里 |
+| 截屏链路 | 真截一次所有屏，报像素尺寸，并抽样像素判断**是不是「有权限但全黑」** |
+| 视频编码 | 真建 AVAssetWriter，写 2 帧 640×480 的 H.264，报产出的字节数 |
+| OCR | Vision 支持语言数 + 自己画一张「SnipSpot 自检 OCR 123」真认一遍 |
+| 贴图 | 当前张数、分组分布、是否隐藏 |
+| 截屏历史 | 张数、占用空间、目录 |
+| 崩溃记录 | 扫 `~/Library/Logs/DiagnosticReports` 里 SnipSpot 的 .ips，报最近一份的时间 |
+
+窗口是深色的等宽文本，`⌘A ⌘C` 或「复制全部」整段带走；「另存为…」存 .txt。哪项红了，底部就出现对应的「去修它」按钮——`打开「屏幕录制」设置` / `打开「辅助功能」设置` / `打开「语言与地区」` / `打开崩溃报告文件夹`，**只打开系统面板，不改任何东西**。全绿时那行写「没有需要处理的建议动作」。
+
+命令行也能跑：`./SnipSpot.app/Contents/MacOS/SnipSpot --test-selfcheck`，直接打印同一份报告。
 
 ### 1.11.4
 

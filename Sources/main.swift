@@ -64,6 +64,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var statusItem: NSStatusItem!
     private var hotKeysEnabled = true
     private var menuRefs: [String: NSMenuItem] = [:]
+    /// 菜单栏「贴图组」子菜单（每次打开菜单前重建，张数才是最新的）
+    private let pinGroupMenu = NSMenu()
     private var recentMenu = NSMenu()
     private var delayMenu = NSMenu()
 
@@ -79,6 +81,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         AppDelegate.strong = self
         History.prune()
         buildMenu()
+        // 贴图增删 / 换组 / 移组后，菜单里的各组张数要跟着变
+        NotificationCenter.default.addObserver(forName: .pinGroupsChanged, object: nil, queue: .main) { [weak self] _ in
+            self?.refreshMenu()
+        }
         NotificationCenter.default.addObserver(forName: SettingsWindowController.changed,
                                               object: nil, queue: .main) { [weak self] _ in
             self?.buildMenu()
@@ -151,6 +157,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 8) {
                 print("关掉全部贴图 3 秒后：仍在运行（未被系统自动终止）")
+                NSApp.terminate(nil)
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-pingroups") {
+            // 1.11.4 自检：贴图组子菜单的张数 / 勾选 / 置灰，以及「移到另一组」
+            let mk = { (label: String) -> NSImage in
+                let img = NSImage(size: NSSize(width: 260, height: 120))
+                img.lockFocus()
+                NSColor.white.setFill(); NSRect(x: 0, y: 0, width: 260, height: 120).fill()
+                label.draw(at: NSPoint(x: 14, y: 46),
+                           withAttributes: [.font: NSFont.systemFont(ofSize: 20), .foregroundColor: NSColor.black])
+                img.unlockFocus()
+                return img
+            }
+            let a = PinManager.pin(image: mk("A 第1组"), at: NSPoint(x: 120, y: 600), screen: NSScreen.main!)
+            _ = PinManager.pin(image: mk("B 第1组"), at: NSPoint(x: 420, y: 600), screen: NSScreen.main!)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                if let d = AppDelegate.strong {
+                    print("【初始：第1组 2 张】")
+                    d.debugDumpPinGroupMenu().forEach { print("  " + $0) }
+                }
+                print("第1组=\(PinManager.pinCount(inGroup: 0)) 张，第2组=\(PinManager.pinCount(inGroup: 1)) 张")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                let target = PinManager.moveToOtherGroup(a)
+                print("把 A 移到第 \(target + 1) 组 → A 可见=\(a.isVisible)（应为 false）")
+                if let d = AppDelegate.strong {
+                    print("【移组后】")
+                    d.debugDumpPinGroupMenu().forEach { print("  " + $0) }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                _ = PinManager.switchTo(group: 1)
+                print("切到第 2 组 → 可见贴图 \(PinWindow.all.filter { $0.isVisible }.count) 张（应为 1），"
+                      + "A 可见=\(a.isVisible)")
+                if let d = AppDelegate.strong {
+                    print("【第 2 组为当前组】")
+                    d.debugDumpPinGroupMenu().forEach { print("  " + $0) }
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.6) {
                 NSApp.terminate(nil)
             }
             return
@@ -1491,8 +1539,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             addItem(menu, pinToggleTitle, "togglepins", #selector(togglePins),
                     fn: keyEquivalent(UInt32(NSF3FunctionKey), .shift))
         case "switchgroup":
-            addItem(menu, groupSwitchTitle, "switchgroup", #selector(switchPinGroup),
-                    fn: keyEquivalent(UInt32(NSF3FunctionKey), .command))
+            rebuildPinGroupMenu()
+            let groupItem = NSMenuItem(title: groupSwitchTitle, action: nil, keyEquivalent: "")
+            groupItem.submenu = pinGroupMenu
+            menu.addItem(groupItem)
+            menuRefs["switchgroup"] = groupItem
         case "clearhistory":
             addItem(menu, historyMenuTitle(), "clearhistory", #selector(clearHistory))
         case "recent":
@@ -1540,18 +1591,62 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    /// 调试用：把「贴图组」子菜单的实际条目 / 勾选 / 置灰状态吐成文字
+    func debugDumpPinGroupMenu() -> [String] {
+        rebuildPinGroupMenu()
+        var out = ["标题：" + groupSwitchTitle]
+        for it in pinGroupMenu.items {
+            if it.isSeparatorItem { out.append("——"); continue }
+            out.append("\(it.title) | 勾选=\(it.state == .on) | 可用=\(it.isEnabled)")
+        }
+        return out
+    }
+
     private var pinToggleTitle: String {
         PinManager.pinsHidden ? "显示所有贴图" : "隐藏所有贴图"
     }
 
     private var groupSwitchTitle: String {
-        let next = (PinManager.currentGroup + 1) % PinManager.groupCount
-        return "切换到另一贴图组（当前第 \(PinManager.currentGroup + 1) 组 → 第 \(next + 1) 组）"
+        let g = PinManager.currentGroup
+        return "贴图组（第 \(g + 1) 组 · \(PinManager.pinCount(inGroup: g)) 张）"
+    }
+
+    /// 贴图组子菜单：两组各几张、当前组打勾、空组置灰；点一条直接切过去（对应 win 0.13.8）
+    private func rebuildPinGroupMenu() {
+        pinGroupMenu.removeAllItems()
+        let current = PinManager.currentGroup
+        for g in 0..<PinManager.groupCount {
+            let n = PinManager.pinCount(inGroup: g)
+            let title = "第 \(g + 1) 组 · \(n) 张" + (g == current ? "（当前）" : "")
+            let it = NSMenuItem(title: title, action: #selector(setPinGroup(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = g
+            it.state = (g == current) ? .on : .off
+            it.isEnabled = (n > 0 || g == current)
+            pinGroupMenu.addItem(it)
+        }
+        pinGroupMenu.addItem(.separator())
+        let next = (current + 1) % PinManager.groupCount
+        let sw = NSMenuItem(title: "切换到另一组（第 \(next + 1) 组）",
+                            action: #selector(switchPinGroup), keyEquivalent: "")
+        sw.target = self
+        pinGroupMenu.addItem(sw)
+        let hint = NSMenuItem(title: "在贴图上右键 → 移到另一组", action: nil, keyEquivalent: "")
+        hint.isEnabled = false
+        pinGroupMenu.addItem(hint)
+    }
+
+    @objc private func setPinGroup(_ sender: NSMenuItem) {
+        let g = sender.tag
+        Log.write("动作：切到第 \(g + 1) 贴图组")
+        PinManager.switchTo(group: g)
+        refreshMenu()
     }
 
     private func refreshMenu() {
         menuRefs["togglepins"]?.title = pinToggleTitle
         menuRefs["switchgroup"]?.title = groupSwitchTitle
+        if menuRefs["switchgroup"] != nil { rebuildPinGroupMenu() }
         menuRefs["clearhistory"]?.title = historyMenuTitle()
         menuRefs["disablehotkeys"]?.state = hotKeysEnabled ? .off : .on
         menuRefs["hints"]?.state = Settings.hintsEnabled ? .on : .off

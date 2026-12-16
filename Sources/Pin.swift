@@ -7,7 +7,7 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     static weak var selected: PinWindow?
 
     private(set) var image: NSImage
-    let groupIndex: Int
+    fileprivate(set) var groupIndex: Int
     private var minimap: PinMinimapWindow?
     /// 鼠标是否在贴图上；缩略图只在悬停或刚缩放完这一会儿出现，别一直挡着图
     private var hovering = false
@@ -318,6 +318,14 @@ final class PinView: NSView {
         let shadowItem = menu.addItem(withTitle: "显示阴影", action: #selector(toggleShadow), keyEquivalent: "")
         shadowItem.target = self
         shadowItem.state = pin?.showsShadow == true ? .on : .off
+        if let pin {
+            let other = (pin.groupIndex + 1) % PinManager.groupCount
+            let n = PinManager.pinCount(inGroup: pin.groupIndex)
+            let move = menu.addItem(withTitle: "移到第 \(other + 1) 组（当前第 \(pin.groupIndex + 1) 组，共 \(n) 张）",
+                                    action: #selector(moveToOtherGroup), keyEquivalent: "")
+            move.target = self
+        }
+
         menu.addItem(.separator())
         menu.addItem(withTitle: "关闭这张（Esc / 双击）", action: #selector(closePin), keyEquivalent: "").target = self
         menu.addItem(withTitle: "关闭全部贴图", action: #selector(closeAllPins), keyEquivalent: "").target = self
@@ -332,6 +340,15 @@ final class PinView: NSView {
     @objc func toggleMinimap() {
         Settings.pinMinimap.toggle()
         (window as? PinWindow)?.pulseMinimap()
+    }
+
+    @objc func moveToOtherGroup() {
+        guard let pin = window as? PinWindow else { return }
+        let target = PinManager.moveToOtherGroup(pin)
+        if target != PinManager.currentGroup {
+            Toast.show("已移到第 \(target + 1) 组，按 ⌘F3 切过去看",
+                       near: NSPoint(x: pin.frame.midX, y: pin.frame.minY - 40), duration: 1.8)
+        }
     }
 
     @objc func closeAllPins() {
@@ -471,21 +488,43 @@ enum PinManager {
         return pinsHidden
     }
 
+    /// 切到指定组（0/1）：本组显示、另一组隐藏
+    @discardableResult
+    static func switchTo(group: Int) -> Int {
+        guard group >= 0, group < groupCount else { return currentGroup }
+        currentGroup = group
+        pinsHidden = false
+        for pin in PinWindow.all {
+            let mine = (pin.groupIndex == currentGroup)
+            pin.minimapAllowed = mine
+            if mine { pin.orderFront(nil) } else { pin.orderOut(nil) }
+            pin.updateMinimap()
+        }
+        NotificationCenter.default.post(name: .pinGroupsChanged, object: nil)
+        return currentGroup
+    }
+
     /// ⌘F3：切换到另一贴图组
     @discardableResult
     static func switchGroup() -> Int {
-        currentGroup = (currentGroup + 1) % groupCount
-        pinsHidden = false
-        for pin in PinWindow.all {
-            pin.minimapAllowed = (pin.groupIndex == currentGroup)
-            if pin.groupIndex == currentGroup {
-                pin.orderFront(nil)
-            } else {
-                pin.orderOut(nil)
-            }
-            pin.updateMinimap()
+        switchTo(group: (currentGroup + 1) % groupCount)
+    }
+
+    /// 把这张贴图挪到另一组；挪过去不在当前组就收起来（对应 win 0.13.8）
+    @discardableResult
+    static func moveToOtherGroup(_ pin: PinWindow) -> Int {
+        let target = (pin.groupIndex + 1) % groupCount
+        pin.groupIndex = target
+        if target != currentGroup {
+            pin.minimapAllowed = false
+            pin.orderOut(nil)
+        } else {
+            pin.minimapAllowed = true
+            pin.orderFront(nil)
         }
-        return currentGroup
+        pin.updateMinimap()
+        NotificationCenter.default.post(name: .pinGroupsChanged, object: nil)
+        return target
     }
 
     static func pinCount(inGroup group: Int) -> Int {
@@ -528,6 +567,11 @@ enum PinManager {
     }
 }
 /// 贴图放大到超出屏幕时，贴在它旁边的小缩略图（只负责显示当前位置）
+extension Notification.Name {
+    /// 贴图组变了（换组 / 移组），菜单栏要重画各组的张数
+    static let pinGroupsChanged = Notification.Name("SnipSpotPinGroupsChanged")
+}
+
 final class PinMinimapWindow: NSWindow {
 
     private let mview: PinMinimapView

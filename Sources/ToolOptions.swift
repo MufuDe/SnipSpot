@@ -16,8 +16,8 @@ final class ToolOptionsBar: NSView {
     private let nameLabel = NSTextField(labelWithString: "粗细")
     private let slider = NSSlider()
     private let valueLabel = NSTextField(labelWithString: "")
-    private let styleSeg = NSSegmentedControl()
-    private let headSeg = NSSegmentedControl()
+    private let styleSeg = SegBar(items: [LineStyle.solid.title, LineStyle.dashed.title])
+    private let headSeg = SegBar(items: ArrowHead.allCases.map { $0.title })
     private let fontPopup = NSPopUpButton()
 
     private var fontChoices: [(name: String, fontName: String)] = []
@@ -46,28 +46,18 @@ final class ToolOptionsBar: NSView {
         valueLabel.alignment = .right
         addSubview(valueLabel)
 
-        styleSeg.segmentCount = 2
-        styleSeg.setLabel(LineStyle.solid.title, forSegment: 0)
-        styleSeg.setLabel(LineStyle.dashed.title, forSegment: 1)
-        styleSeg.segmentStyle = .rounded
-        styleSeg.controlSize = .small
-        styleSeg.trackingMode = .selectOne
-        styleSeg.target = self
-        styleSeg.action = #selector(styleChanged)
+        styleSeg.onSelect = { [weak self] i in
+            self?.onLineStyle?(LineStyle(rawValue: i) ?? .solid)
+        }
         addSubview(styleSeg)
 
-        headSeg.segmentCount = ArrowHead.allCases.count
-        for (i, h) in ArrowHead.allCases.enumerated() {
-            headSeg.setLabel(h.title, forSegment: i)
-            headSeg.setWidth(58, forSegment: i)
+        headSeg.onSelect = { [weak self] i in
+            self?.onArrowHead?(ArrowHead(rawValue: i) ?? .end)
         }
-        headSeg.segmentStyle = .rounded
-        headSeg.controlSize = .small
-        headSeg.trackingMode = .selectOne
-        headSeg.target = self
-        headSeg.action = #selector(headChanged)
         addSubview(headSeg)
 
+        fontPopup.appearance = NSAppearance(named: .darkAqua)
+        fontPopup.contentTintColor = NSColor.white
         fontPopup.controlSize = .small
         fontPopup.font = .systemFont(ofSize: 11.5)
         fontPopup.target = self
@@ -133,8 +123,8 @@ final class ToolOptionsBar: NSView {
         headSeg.isHidden = !showHead
         fontPopup.isHidden = !showFont
 
-        styleSeg.selectedSegment = lineStyle.rawValue
-        headSeg.selectedSegment = arrowHead.rawValue
+        styleSeg.selectedIndex = lineStyle.rawValue
+        headSeg.selectedIndex = arrowHead.rawValue
         if let idx = fontChoices.firstIndex(where: { $0.fontName == fontName }) {
             fontPopup.selectItem(at: idx)
         } else {
@@ -200,17 +190,74 @@ final class ToolOptionsBar: NSView {
         onWidth?(v)
     }
 
-    @objc private func styleChanged() {
-        onLineStyle?(LineStyle(rawValue: max(0, styleSeg.selectedSegment)) ?? .solid)
-    }
-
-    @objc private func headChanged() {
-        onArrowHead?(ArrowHead(rawValue: max(0, headSeg.selectedSegment)) ?? .end)
-    }
-
     @objc private func fontChanged() {
         let i = max(0, fontPopup.indexOfSelectedItem)
         let name = i < fontChoices.count ? fontChoices[i].fontName : ""
         onFont?(name, CGFloat(slider.doubleValue.rounded()))
+    }
+}
+
+/// 参数条里的分段按钮（实线/虚线、箭头方向）。
+/// 不用 NSSegmentedControl：系统样式在深色参数条上对比度太低，未选中项几乎看不清。
+final class SegBar: NSView {
+
+    var items: [String] { didSet { needsDisplay = true } }
+
+    var selectedIndex: Int = 0 { didSet { needsDisplay = true } }
+
+    var onSelect: ((Int) -> Void)?
+
+    init(items: [String]) {
+        self.items = items
+        super.init(frame: .zero)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+
+    private var segWidth: CGFloat { bounds.width / CGFloat(max(1, items.count)) }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let i = max(0, min(items.count - 1, Int(p.x / max(1, segWidth))))
+        if i != selectedIndex { selectedIndex = i }
+        onSelect?(i)
+    }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let r = bounds.insetBy(dx: 0.5, dy: 0.5)
+        let bg = NSBezierPath(roundedRect: r, xRadius: 6, yRadius: 6)
+        NSColor.white.withAlphaComponent(0.18).setFill()
+        bg.fill()
+        NSColor.white.withAlphaComponent(0.28).setStroke()
+        bg.lineWidth = 1
+        bg.stroke()
+
+        let n = max(1, items.count)
+        let w = bounds.width / CGFloat(n)
+        for (i, title) in items.enumerated() {
+            let seg = NSRect(x: CGFloat(i) * w + 1, y: 1, width: w - 2, height: bounds.height - 2)
+            if i == selectedIndex {
+                let on = NSBezierPath(roundedRect: seg, xRadius: 5, yRadius: 5)
+                NSColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 1).setFill()
+                on.fill()
+            } else if i > 0 && i - 1 != selectedIndex {
+                let line = NSBezierPath()
+                line.move(to: NSPoint(x: seg.minX, y: seg.minY + 4))
+                line.line(to: NSPoint(x: seg.minX, y: seg.maxY - 4))
+                NSColor.black.withAlphaComponent(0.35).setStroke()
+                line.lineWidth = 1
+                line.stroke()
+            }
+            let attrs: [NSAttributedString.Key: Any] = [
+                .font: NSFont.systemFont(ofSize: 11, weight: i == selectedIndex ? .semibold : .medium),
+                .foregroundColor: NSColor.white.withAlphaComponent(i == selectedIndex ? 1 : 0.95)
+            ]
+            let s = NSString(string: title)
+            let size = s.size(withAttributes: attrs)
+            s.draw(at: NSPoint(x: seg.midX - size.width / 2, y: seg.midY - size.height / 2),
+                   withAttributes: attrs)
+        }
     }
 }

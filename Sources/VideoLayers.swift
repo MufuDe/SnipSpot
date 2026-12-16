@@ -38,6 +38,26 @@ enum VDraw {
         max(1.5, height * min(max(l.strokeWidth, 0.0008), 0.12))
     }
 
+    /// 虚线节奏跟截图工具一致：段 max(4, w*3) / 空 max(3, w*2)
+    static func dash(_ path: NSBezierPath, w: CGFloat, dashed: Bool) {
+        guard dashed else { return }
+        let pattern: [CGFloat] = [max(4, w * 3), max(3, w * 2)]
+        path.setLineDash(pattern, count: pattern.count, phase: 0)
+    }
+
+    /// 箭头三角头，tip 是尖端，dir 是尖端朝向（单位向量）
+    static func arrowHeadPath(tip: NSPoint, dir: (CGFloat, CGFloat), w: CGFloat) -> NSBezierPath {
+        let head = max(11, w * 4.4)
+        let half = head * 0.42
+        let bx = tip.x - dir.0 * head, by = tip.y - dir.1 * head
+        let p = NSBezierPath()
+        p.move(to: tip)
+        p.line(to: NSPoint(x: bx - dir.1 * half, y: by + dir.0 * half))
+        p.line(to: NSPoint(x: bx + dir.1 * half, y: by - dir.0 * half))
+        p.close()
+        return p
+    }
+
     static func draw(_ l: VLayer, in rect: NSRect, flipY: Bool) {
         guard rect.width > 1, rect.height > 1 else { return }
         func pt(_ p: CGPoint) -> NSPoint {
@@ -55,6 +75,7 @@ enum VDraw {
             guard r.width > 1, r.height > 1 else { return }
             let path = l.shape == .rect ? NSBezierPath(rect: r) : NSBezierPath(ovalIn: r)
             path.lineWidth = w
+            dash(path, w: w, dashed: l.dashed)
             color.setStroke()
             path.stroke()
 
@@ -64,6 +85,7 @@ enum VDraw {
             path.line(to: pt(l.p2))
             path.lineWidth = w
             path.lineCapStyle = .round
+            dash(path, w: w, dashed: l.dashed)
             color.withAlphaComponent(highlightAlpha).setStroke()
             path.stroke()
 
@@ -73,25 +95,23 @@ enum VDraw {
             let len = sqrt(dx * dx + dy * dy)
             guard len > 1 else { return }
             let ux = dx / len, uy = dy / len
-            let head = min(max(11, w * 4.4), len * 0.9)
-            let shaft = max(0, len - head * 0.85)
+            let headLen = min(max(11, w * 4.4), len * 0.9)
+            let atEnd = l.head == 0 || l.head == 2
+            let atStart = l.head == 1 || l.head == 2
+            let trim = headLen * 0.85
 
             let line = NSBezierPath()
-            line.move(to: a)
-            line.line(to: NSPoint(x: a.x + ux * shaft, y: a.y + uy * shaft))
+            line.move(to: NSPoint(x: a.x + (atStart ? ux * trim : 0), y: a.y + (atStart ? uy * trim : 0)))
+            line.line(to: NSPoint(x: b.x - (atEnd ? ux * trim : 0), y: b.y - (atEnd ? uy * trim : 0)))
             line.lineWidth = w
             line.lineCapStyle = .round
+            dash(line, w: w, dashed: l.dashed)
             color.setStroke()
             line.stroke()
 
-            let half = head * 0.42
-            let tri = NSBezierPath()
-            tri.move(to: b)
-            tri.line(to: NSPoint(x: b.x - ux * head - uy * half, y: b.y - uy * head + ux * half))
-            tri.line(to: NSPoint(x: b.x - ux * head + uy * half, y: b.y - uy * head - ux * half))
-            tri.close()
             color.setFill()
-            tri.fill()
+            if atEnd { arrowHeadPath(tip: b, dir: (ux, uy), w: w).fill() }
+            if atStart { arrowHeadPath(tip: a, dir: (-ux, -uy), w: w).fill() }
         }
     }
 
@@ -178,6 +198,8 @@ struct VLayer {
     var p2 = CGPoint(x: 0.58, y: 0.40)        // 终点
     var stroke = NSColor(srgbRed: 1.0, green: 0.23, blue: 0.19, alpha: 1)
     var strokeWidth: CGFloat = 0.008          // 线宽 = 画面高度 × 这个值
+    var dashed = false                        // 实线 / 虚线
+    var head = 0                              // 箭头朝向：0 右 1 左 2 双 3 无
 
     var end: Double { start + duration }
 

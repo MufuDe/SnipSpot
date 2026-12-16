@@ -529,6 +529,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ed.debugAddDrawLayers()
                 let sim = ed.debugSimulateDraw(.ellipse, from: CGPoint(x: 0.2, y: 0.2), to: CGPoint(x: 0.6, y: 0.45))
                 print("模拟拖拽画标注：图层数=\(sim.0) 起点=\(sim.1) 终点=\(sim.2)")
+                for line in ed.debugLayerSummary() { print("  图层: " + line) }
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                     Self.shot("/tmp/ed_draw.png")
                     ed.debugExportMP4(URL(fileURLWithPath: "/tmp/ed_draw.mp4")) { err in

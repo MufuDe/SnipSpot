@@ -520,6 +520,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if let i = CommandLine.arguments.firstIndex(of: "--test-editor-draw") {
+            let path = CommandLine.arguments[safe: i + 1] ?? "/tmp/rec1.mp4"
+            VideoEditor.open(URL(fileURLWithPath: path))
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.4) {
+                guard let ed = VideoEditor.debugFirst else { NSApp.terminate(nil); return }
+                ed.debugSetTrim(0.0, 3.0)
+                ed.debugAddDrawLayers()
+                let sim = ed.debugSimulateDraw(.ellipse, from: CGPoint(x: 0.2, y: 0.2), to: CGPoint(x: 0.6, y: 0.45))
+                print("模拟拖拽画标注：图层数=\(sim.0) 起点=\(sim.1) 终点=\(sim.2)")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                    Self.shot("/tmp/ed_draw.png")
+                    ed.debugExportMP4(URL(fileURLWithPath: "/tmp/ed_draw.mp4")) { err in
+                        print("标注 MP4：\(err ?? "成功")")
+                        NSApp.terminate(nil)
+                    }
+                }
+            }
+            return
+        }
         if let i = CommandLine.arguments.firstIndex(of: "--test-editor-speed") {
             let path = CommandLine.arguments[safe: i + 1] ?? "/tmp/ed_test.mp4"
             VideoEditor.open(URL(fileURLWithPath: path))

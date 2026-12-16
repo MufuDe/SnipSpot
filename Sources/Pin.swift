@@ -9,6 +9,10 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     private(set) var image: NSImage
     let groupIndex: Int
     private var minimap: PinMinimapWindow?
+    /// 鼠标是否在贴图上；缩略图只在悬停或刚缩放完这一会儿出现，别一直挡着图
+    private var hovering = false
+    private var minimapUntil = Date.distantPast
+    private var minimapTimer: Timer?
     /// 贴图被整体隐藏/换组时，缩略图也得跟着藏
     var minimapAllowed = true
 
@@ -63,7 +67,7 @@ final class PinWindow: NSWindow, NSWindowDelegate {
                               width: newW, height: newH)
         setFrame(newFrame, display: true)
         contentView?.frame = NSRect(origin: .zero, size: NSSize(width: newW, height: newH))
-        updateMinimap()
+        pulseMinimap()
 
         // 像素不变，只是显示大小变了，所以告诉用户现在的缩放比例
         let px = image.representations.first?.pixelsWide ?? Int(image.size.width * 2)
@@ -73,14 +77,40 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         }
     }
 
+    /// 现在显示为原图像素的百分之几（和缩放角标同一口径）
+    var displayPercent: Int {
+        let scale = screen?.backingScaleFactor ?? 2
+        let pixels = image.representations.first?.pixelsWide ?? Int(image.size.width * 2)
+        guard pixels > 0 else { return 100 }
+        let shown = frame.width * scale
+        return Int((shown / CGFloat(pixels) * 100).rounded())
+    }
+
     var debugMinimapFrame: NSRect? { (minimap?.isVisible ?? false) ? minimap?.frame : nil }
     func debugZoom(_ factor: CGFloat) {
         zoom(by: factor, anchorInView: NSPoint(x: frame.width * 0.5, y: frame.height * 0.15))
     }
 
     /// 放大到超出屏幕时，在贴图旁边挂一张缩略图，标出当前能看到的范围
+    func setHovering(_ on: Bool) {
+        hovering = on
+        updateMinimap()
+    }
+
+    /// 缩放/拖动后让缩略图亮一下，1.3 秒后自动收起
+    func pulseMinimap() {
+        minimapUntil = Date().addingTimeInterval(1.3)
+        updateMinimap()
+        minimapTimer?.invalidate()
+        minimapTimer = Timer.scheduledTimer(withTimeInterval: 1.35, repeats: false) { [weak self] _ in
+            self?.updateMinimap()
+        }
+        RunLoop.main.add(minimapTimer!, forMode: .common)
+    }
+
     func updateMinimap() {
-        guard minimapAllowed else { minimap?.orderOut(nil); return }
+        guard minimapAllowed, Settings.pinMinimap else { minimap?.orderOut(nil); return }
+        guard hovering || Date() < minimapUntil else { minimap?.orderOut(nil); return }
         guard let scr = screen ?? NSScreen.main else { return }
         let vf = scr.visibleFrame
         let oversized = frame.width > vf.width - 2 || frame.height > vf.height - 2
@@ -163,9 +193,13 @@ final class PinWindow: NSWindow, NSWindowDelegate {
 
     func windowDidMove(_ notification: Notification) {
         updateMinimap()
+        // 缩放角标正显示着的时候窗口被拖走，角标要跟着贴在上沿，不能留在原地
+        ZoomBadge.follow(frame)
     }
 
     func windowWillClose(_ notification: Notification) {
+        minimapTimer?.invalidate()
+        minimapTimer = nil
         saveState()
         minimap?.orderOut(nil)
         minimap = nil
@@ -211,9 +245,9 @@ final class PinView: NSView {
             return
         }
         if event.modifierFlags.contains(.command),
-           event.charactersIgnoringModifiers?.lowercased() == "c" {
-            copyToPasteboard()
-            return
+           let key = event.charactersIgnoringModifiers?.lowercased() {
+            if key == "c" { copyToPasteboard(); return }
+            if key == "s" { saveImage(); return }
         }
         super.keyDown(with: event)
     }
@@ -243,18 +277,65 @@ final class PinView: NSView {
         window?.performDrag(with: event)
     }
 
+    private var trackingArea: NSTrackingArea?
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        if let t = trackingArea { removeTrackingArea(t) }
+        let t = NSTrackingArea(rect: bounds,
+                               options: [.mouseEnteredAndExited, .activeAlways, .inVisibleRect],
+                               owner: self, userInfo: nil)
+        addTrackingArea(t)
+        trackingArea = t
+    }
+
+    override func mouseEntered(with event: NSEvent) { (window as? PinWindow)?.setHovering(true) }
+    override func mouseExited(with event: NSEvent) { (window as? PinWindow)?.setHovering(false) }
+
     /// 右键菜单：抽出来方便调试时逐项核对
     func buildContextMenu() -> NSMenu {
+        let pin = window as? PinWindow
         let menu = NSMenu()
-        menu.addItem(withTitle: "复制图片", action: #selector(copyToPasteboard), keyEquivalent: "").target = self
-        menu.addItem(withTitle: "保存为 PNG…", action: #selector(saveImage), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "复制图片", action: #selector(copyToPasteboard), keyEquivalent: "c").target = self
+        menu.addItem(withTitle: "保存为 PNG…", action: #selector(saveImage), keyEquivalent: "s").target = self
+        let editItem = menu.addItem(withTitle: "编辑这张（空格）", action: #selector(editThisPin), keyEquivalent: "")
+        editItem.target = self
+        menu.addItem(.separator())
+
+        // 缩放比例：只显示，滚轮就是改它
+        if let pin {
+            let percent = pin.displayPercent
+            let zoomInfo = menu.addItem(withTitle: "缩放 \(percent)%（滚轮缩放）", action: nil, keyEquivalent: "")
+            zoomInfo.isEnabled = false
+        }
+
+        let miniItem = menu.addItem(withTitle: "显示缩略图（图比屏幕大时，悬停出现）",
+                                    action: #selector(toggleMinimap), keyEquivalent: "")
+        miniItem.target = self
+        miniItem.state = Settings.pinMinimap ? .on : .off
+
         menu.addItem(.separator())
         let shadowItem = menu.addItem(withTitle: "显示阴影", action: #selector(toggleShadow), keyEquivalent: "")
         shadowItem.target = self
-        shadowItem.state = (window as? PinWindow)?.showsShadow == true ? .on : .off
+        shadowItem.state = pin?.showsShadow == true ? .on : .off
         menu.addItem(.separator())
-        menu.addItem(withTitle: "关闭", action: #selector(closePin), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "关闭这张（Esc / 双击）", action: #selector(closePin), keyEquivalent: "").target = self
+        menu.addItem(withTitle: "关闭全部贴图", action: #selector(closeAllPins), keyEquivalent: "").target = self
         return menu
+    }
+
+    @objc func editThisPin() {
+        guard let pin = window as? PinWindow else { return }
+        CaptureController.shared.editPin(pin)
+    }
+
+    @objc func toggleMinimap() {
+        Settings.pinMinimap.toggle()
+        (window as? PinWindow)?.pulseMinimap()
+    }
+
+    @objc func closeAllPins() {
+        for p in PinWindow.all where p.isVisible { p.close() }
     }
 
     override func rightMouseDown(with event: NSEvent) {

@@ -155,6 +155,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-pinmini") {
+            // 1.11.3 自检：超大贴图的缩略图「悬停才出现」、缩放角标跟随
+            let img = NSImage(size: NSSize(width: 620, height: 2400))
+            img.lockFocus()
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: 620, height: 2400).fill()
+            for i in 0..<40 {
+                ("第 \(i + 1) 行 内容 ABC") .draw(at: NSPoint(x: 20, y: CGFloat(2400 - 40 - i * 56)),
+                                       withAttributes: [.font: NSFont.systemFont(ofSize: 20),
+                                                        .foregroundColor: NSColor.darkGray])
+            }
+            img.unlockFocus()
+            let pin = PinManager.pin(image: img, at: NSPoint(x: 300, y: 100), screen: NSScreen.main!)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                print("A 贴出后（未悬停）缩略图 frame: \(String(describing: pin.debugMinimapFrame))")
+                print("A 显示比例: \(pin.displayPercent)%  窗口 \(pin.frame)")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                pin.setHovering(true)
+                print("B 悬停后 缩略图 frame: \(String(describing: pin.debugMinimapFrame))")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
+                pin.setHovering(false)
+                print("C 移出后 缩略图 frame: \(String(describing: pin.debugMinimapFrame))")
+                pin.debugZoom(1.4)
+                print("D 缩放后 缩略图 frame: \(String(describing: pin.debugMinimapFrame)) 比例 \(pin.displayPercent)%")
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) {
+                print("E 1.3 秒后（缩放脉冲已过、未悬停）缩略图 frame: \(String(describing: pin.debugMinimapFrame))")
+                NSApp.terminate(nil)
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-export") {
             CaptureController.shared.start(mode: .normal)
             DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) {

@@ -40,6 +40,15 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "pinShadow") }
     }
 
+    /// 贴图缩略图（图比屏幕大时的迷你导航，默认开）；只在鼠标移上去/刚缩放完时出现
+    static var pinMinimap: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: "pinMinimap") == nil { return true }
+            return UserDefaults.standard.bool(forKey: "pinMinimap")
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "pinMinimap") }
+    }
+
     /// 菜单栏里被用户关掉的项（有快捷键的项永远显示，不参与这个集合）
     static var hiddenMenuItems: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: "hiddenMenuItems") ?? []) }
@@ -192,6 +201,37 @@ enum ZoomBadge {
 
     private static var win: ZoomBadgeWindow?
     private static var timer: Timer?
+    /// 角标贴在哪个窗口上（屏幕坐标）；窗口被拖走时按它重新摆
+    private static var anchorRect: NSRect?
+
+    /// 窗口移动时把正在显示的角标重新贴到它的上沿（贴图拖动 / 缩放都会走这里）
+    static func follow(_ rect: NSRect) {
+        guard let w = win, w.isVisible, w.alphaValue > 0.01, anchorRect != nil else { return }
+        anchorRect = rect
+        place(w, anchor: rect)
+    }
+
+    private static func place(_ w: ZoomBadgeWindow, anchor a: NSRect) {
+        let size = w.frame.size
+        var p = NSPoint(x: a.midX - size.width / 2, y: a.maxY - size.height - 10)
+        let host = NSScreen.screens.first(where: { $0.frame.intersects(a) }) ?? NSScreen.main
+        if let screen = host {
+            // 用 visibleFrame：贴图顶到菜单栏时角标要落在菜单栏下面，别压到菜单栏上
+            let vf = screen.visibleFrame
+            p.x = max(vf.minX + 6, min(p.x, vf.maxX - size.width - 6))
+            if p.y + size.height + 6 > vf.maxY {
+                // 上面顶到菜单栏：贴图下面还有地方就翻到下方（win 同一套），
+                // 都没有（贴图铺满整屏）就老老实实贴着菜单栏下面，别甩到屏幕最底
+                if a.minY - vf.minY > size.height + 30 {
+                    p.y = a.minY - size.height - 10
+                } else {
+                    p.y = vf.maxY - size.height - 6
+                }
+            }
+            p.y = max(vf.minY + 6, min(p.y, vf.maxY - size.height - 6))
+        }
+        w.setFrameOrigin(p)
+    }
 
     /// - Parameter anchor: 正在缩放的那个窗口（屏幕坐标），角标贴在它上沿中间，不会乱飘
     static func show(percent: Int, anchor: NSRect? = nil) {
@@ -200,20 +240,19 @@ enum ZoomBadge {
         guard let w = win else { return }
         w.setText(text)
 
-        let size = w.frame.size
-        var p: NSPoint
+        anchorRect = anchor
         if let a = anchor {
-            p = NSPoint(x: a.midX - size.width / 2, y: a.maxY - size.height - 10)
+            place(w, anchor: a)
         } else {
-            p = NSPoint(x: NSEvent.mouseLocation.x - size.width / 2,
-                        y: NSEvent.mouseLocation.y + 26)
+            let size = w.frame.size
+            var p = NSPoint(x: NSEvent.mouseLocation.x - size.width / 2,
+                            y: NSEvent.mouseLocation.y + 26)
+            if let screen = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) ?? NSScreen.main {
+                p.x = max(screen.frame.minX + 6, min(p.x, screen.frame.maxX - size.width - 6))
+                p.y = max(screen.frame.minY + 6, min(p.y, screen.frame.maxY - size.height - 6))
+            }
+            w.setFrameOrigin(p)
         }
-        let host = NSScreen.screens.first(where: { $0.frame.intersects(anchor ?? NSRect(x: p.x, y: p.y, width: 1, height: 1)) }) ?? NSScreen.main
-        if let screen = host {
-            p.x = max(screen.frame.minX + 6, min(p.x, screen.frame.maxX - size.width - 6))
-            p.y = max(screen.frame.minY + 6, min(p.y, screen.frame.maxY - size.height - 6))
-        }
-        w.setFrameOrigin(p)
         w.alphaValue = 1
         w.orderFrontRegardless()
 

@@ -221,6 +221,8 @@ final class SettingsWindowController: NSWindowController {
                                         tag: 0, action: #selector(toggleHints)))
         content.addArrangedSubview(check("贴图默认带阴影（单张可在右键里单独关）", on: Settings.pinShadow,
                                         tag: 0, action: #selector(togglePinShadow)))
+        content.addArrangedSubview(check("贴图缩略图（图比屏幕大时，鼠标移上去才出现）", on: Settings.pinMinimap,
+                                        tag: 0, action: #selector(togglePinMinimap)))
 
         let countRow = NSStackView()
         countRow.orientation = .horizontal
@@ -247,6 +249,15 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func toggleHints() {
         Settings.hintsEnabled.toggle()
+        notify()
+        selectTab(current)
+    }
+
+    @objc private func togglePinMinimap() {
+        Settings.pinMinimap.toggle()
+        for pin in PinWindow.all {
+            if Settings.pinMinimap { pin.updateMinimap() } else { pin.updateMinimap() }
+        }
         notify()
         selectTab(current)
     }

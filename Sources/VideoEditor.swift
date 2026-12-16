@@ -45,6 +45,18 @@ final class VideoEditor: NSObject, NSWindowDelegate {
     private let copyVideoButton = NSButton(title: "拷贝视频", target: nil, action: nil)
     private var videoSize = CGSize(width: 16, height: 9)
 
+    // 画面标注
+    private let shapeSeg = NSSegmentedControl(labels: ["指针"] + VShape.allCases.map { $0.title },
+                                              trackingMode: .selectOne, target: nil, action: nil)
+    private let colorWell = NSColorWell(frame: .zero)
+    private let drawTip = NSTextField(labelWithString: "选形状后在预览上拖一下，就画出一条标注")
+    private var pendingShape: VShape?
+    private var pendingColor = NSColor(srgbRed: 1.0, green: 0.23, blue: 0.19, alpha: 1)
+    private var pendingWidthPx: CGFloat = 9
+    private var draftLayer: VLayer?
+    private var moveFrom: CGPoint?
+    private var moveOrigin: (CGPoint, CGPoint)?
+
     private var duration: Double = 0
     private var trimStart: Double = 0
     private var trimEnd: Double = 0
@@ -174,6 +186,28 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         deleteButton.controlSize = .small
         content.addSubview(deleteButton)
 
+        shapeSeg.target = self
+        shapeSeg.action = #selector(shapeSegChanged)
+        shapeSeg.segmentStyle = .rounded
+        shapeSeg.selectedSegment = 0
+        content.addSubview(shapeSeg)
+
+        colorWell.color = pendingColor
+        colorWell.target = self
+        colorWell.action = #selector(colorWellChanged)
+        content.addSubview(colorWell)
+
+        drawTip.font = .systemFont(ofSize: 11)
+        drawTip.textColor = .tertiaryLabelColor
+        drawTip.lineBreakMode = .byTruncatingTail
+        content.addSubview(drawTip)
+
+        previewView.onCanvasDown = { [weak self] p in self?.canvasDown(p) ?? false }
+        previewView.onCanvasDrag = { [weak self] p in self?.canvasDrag(p) }
+        previewView.onCanvasUp = { [weak self] p in self?.canvasUp(p) ?? false }
+
+        layerOverlay.selectedDraw = nil
+
         layerTrack.onSelect = { [weak self] i in
             self?.selectedLayer = i
             self?.refreshInspector()
@@ -253,6 +287,11 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         layerSlider.frame = NSRect(x: W - pad - panelW, y: y - 56, width: panelW - 54, height: 20)
         layerValue.frame = NSRect(x: W - pad - 52, y: y - 56, width: 52, height: 18)
         deleteButton.frame = NSRect(x: W - pad - panelW, y: y - 88, width: 100, height: 24)
+
+        // 画面标注：形状 + 颜色 + 提示
+        shapeSeg.frame = NSRect(x: W - pad - panelW, y: y - 122, width: panelW - 44, height: 24)
+        colorWell.frame = NSRect(x: W - pad - 40, y: y - 122, width: 40, height: 24)
+        drawTip.frame = NSRect(x: W - pad - panelW, y: y - 142, width: panelW, height: 16)
         previewView.frame = NSRect(x: pad, y: 182, width: previewW, height: max(120, H - 182 - pad))
         layerOverlay.frame = previewView.bounds
     }
@@ -278,6 +317,7 @@ final class VideoEditor: NSObject, NSWindowDelegate {
                     self.videoSize = CGSize(width: abs(transformed.width), height: abs(transformed.height))
                 }
                 self.layerOverlay.videoSize = self.videoSize
+                self.previewView.videoSize = self.videoSize
                 self.layerTrack.duration = self.duration
                 if let attrs = try? FileManager.default.attributesOfItem(atPath: self.url.path),
                    let bytes = attrs[.size] as? Int {
@@ -425,6 +465,11 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         case .blur: l.opacity = 0.78
         case .speed: l.rate = 2.0
         case .freeze: l.duration = min(2.0, maxDur)
+        case .draw:
+            l.shape = .arrow
+            l.stroke = pendingColor
+            l.strokePx = pendingWidthPx
+            l.duration = min(3.0, maxDur)
         }
         layers.append(l)
         selectedLayer = layers.count - 1
@@ -440,6 +485,7 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         case .blur: layers[i].opacity = v
         case .speed: layers[i].rate = v
         case .freeze, .text: layers[i].fontSize = v
+        case .draw: layers[i].strokePx = v
         }
         refreshLayers()
         refreshInspector()
@@ -449,6 +495,102 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         guard let i = selectedLayer, i < layers.count, layers[i].kind == .text else { return }
         layers[i].text = layerText.stringValue.isEmpty ? "文字" : layerText.stringValue
         refreshLayers()
+    }
+
+    // MARK: - 画面标注
+
+    private var currentTime: Double {
+        let t = CMTimeGetSeconds(player.currentTime())
+        return t.isFinite ? t : trimStart
+    }
+
+    @objc private func shapeSegChanged() {
+        let i = shapeSeg.selectedSegment
+        if i <= 0 {
+            pendingShape = nil
+            drawTip.stringValue = "选形状后在预览上拖一下，就画出一条标注"
+            return
+        }
+        let shape = VShape(rawValue: i - 1) ?? .arrow
+        pendingShape = shape
+        drawTip.stringValue = "拖一下画\(shape.title)；画出后可拖动挪位置，空格播放"
+        if let sel = selectedLayer, sel < layers.count, layers[sel].kind == .draw {
+            layers[sel].shape = shape
+            refreshLayers()
+        }
+    }
+
+    @objc private func colorWellChanged() {
+        pendingColor = colorWell.color
+        if let sel = selectedLayer, sel < layers.count, layers[sel].kind == .draw {
+            layers[sel].stroke = colorWell.color
+            refreshLayers()
+        }
+    }
+
+    private func canvasDown(_ p: CGPoint) -> Bool {
+        // 先看点没点中已有标注（按图层顺序倒着找，最新的优先）
+        let t = currentTime
+        for i in layers.indices.reversed() where layers[i].kind == .draw {
+            let l = layers[i]
+            guard l.start <= t && t <= l.end else { continue }
+            guard VDraw.bounds(l).contains(p) else { continue }
+            selectedLayer = i
+            moveFrom = p
+            moveOrigin = (l.p1, l.p2)
+            refreshLayers()
+            refreshInspector()
+            return true
+        }
+        guard let shape = pendingShape else { return false }
+        let start = max(trimStart, min(trimEnd - 0.2, t))
+        var l = VLayer(kind: .draw, start: start, duration: min(3.0, max(0.3, trimEnd - start)))
+        l.shape = shape
+        l.p1 = p
+        l.p2 = p
+        l.stroke = pendingColor
+        l.strokePx = pendingWidthPx
+        draftLayer = l
+        layerOverlay.draft = l
+        return true
+    }
+
+    private func canvasDrag(_ p: CGPoint) {
+        if var d = draftLayer {
+            d.p2 = p
+            draftLayer = d
+            layerOverlay.draft = d
+            return
+        }
+        if let i = selectedLayer, i < layers.count, let from = moveFrom, let o = moveOrigin {
+            let dx = p.x - from.x, dy = p.y - from.y
+            layers[i].p1 = CGPoint(x: o.0.x + dx, y: o.0.y + dy)
+            layers[i].p2 = CGPoint(x: o.1.x + dx, y: o.1.y + dy)
+            refreshLayers()
+        }
+    }
+
+    private func canvasUp(_ p: CGPoint) -> Bool {
+        if let d = draftLayer {
+            draftLayer = nil
+            layerOverlay.draft = nil
+            // 只是点了一下（没拖开）就当没画
+            let dx = abs(d.p2.x - d.p1.x), dy = abs(d.p2.y - d.p1.y)
+            guard dx > 0.005 || dy > 0.005 else { return true }
+            layers.append(d)
+            selectedLayer = layers.count - 1
+            refreshLayers()
+            refreshInspector()
+            return true
+        }
+        if moveFrom != nil {
+            moveFrom = nil
+            moveOrigin = nil
+            refreshLayers()
+            refreshInspector()
+            return true
+        }
+        return false
     }
 
     @objc private func copyVideoTapped() {
@@ -494,6 +636,11 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         layerTrack.layers = layers
         layerTrack.selected = selectedLayer
         layerOverlay.layers = layers
+        if let i = selectedLayer, i < layers.count, layers[i].kind == .draw {
+            layerOverlay.selectedDraw = i
+        } else {
+            layerOverlay.selectedDraw = nil
+        }
         layerTrack.needsDisplay = true
         applyPreviewZoom(at: CMTimeGetSeconds(player.currentTime()))
     }
@@ -509,6 +656,11 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         let l = layers[i]
         layerTitle.stringValue = "图层：\(l.kind.title)  \(fmt(l.start))→\(fmt(l.end))"
         layerText.isHidden = l.kind != .text
+        if l.kind == .draw {
+            shapeSeg.selectedSegment = l.shape.rawValue + 1
+        } else if pendingShape == nil {
+            shapeSeg.selectedSegment = 0
+        }
         layerText.stringValue = l.text
         layerSlider.isHidden = (l.kind == .text)
         if l.kind != .text {
@@ -529,6 +681,10 @@ final class VideoEditor: NSObject, NSWindowDelegate {
                 layerSlider.minValue = 0.3; layerSlider.maxValue = 5.0
                 layerSlider.doubleValue = Double(l.fontSize)
                 layerValue.stringValue = String(format: "%.1fs", l.fontSize)
+            case .draw:
+                layerSlider.minValue = 2; layerSlider.maxValue = 60
+                layerSlider.doubleValue = Double(l.strokePx)
+                layerValue.stringValue = "线宽 \(Int(l.strokePx)) px"
             case .text:
                 break
             }
@@ -581,6 +737,35 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         }
     }
 
+    /// 调试：模拟一次拖拽画标注，返回 (图层数, 起点, 终点)
+    func debugSimulateDraw(_ shape: VShape, from a: CGPoint, to b: CGPoint) -> (Int, CGPoint, CGPoint) {
+        shapeSeg.selectedSegment = shape.rawValue + 1
+        shapeSegChanged()
+        _ = canvasDown(a)
+        canvasDrag(b)
+        _ = canvasUp(b)
+        guard let i = selectedLayer, i < layers.count else { return (layers.count, .zero, .zero) }
+        return (layers.count, layers[i].p1, layers[i].p2)
+    }
+
+    /// 调试：加几条标注（供 --test-editor-draw 用）
+    func debugAddDrawLayers() {
+        let specs: [(VShape, CGPoint, CGPoint, NSColor, CGFloat)] = [
+            (.arrow, CGPoint(x: 0.10, y: 0.80), CGPoint(x: 0.42, y: 0.55), NSColor.systemRed, 8),
+            (.rect, CGPoint(x: 0.50, y: 0.78), CGPoint(x: 0.72, y: 0.55), NSColor.systemYellow, 6),
+            (.ellipse, CGPoint(x: 0.74, y: 0.78), CGPoint(x: 0.92, y: 0.55), NSColor.systemGreen, 6),
+            (.highlight, CGPoint(x: 0.10, y: 0.30), CGPoint(x: 0.55, y: 0.30), NSColor.systemYellow, 26),
+        ]
+        for s in specs {
+            var l = VLayer(kind: .draw, start: 0, duration: 3.0)
+            l.shape = s.0; l.p1 = s.1; l.p2 = s.2; l.stroke = s.3; l.strokePx = s.4
+            layers.append(l)
+        }
+        selectedLayer = 1
+        refreshLayers()
+        refreshInspector()
+    }
+
     /// 调试：批量加图层（供 --test-editor 用）
     func debugAddLayers(_ specs: [(VLayer.Kind, Double, Double)]) {
         for (kind, start, dur) in specs {
@@ -591,6 +776,7 @@ final class VideoEditor: NSObject, NSWindowDelegate {
             case .blur: l.opacity = 0.8
             case .speed: l.rate = 2.0
             case .freeze: break
+            case .draw: l.shape = .arrow
             }
             layers.append(l)
         }
@@ -633,7 +819,63 @@ final class EditorContent: NSView {
 
 final class PreviewLayerView: NSView {
     var onClick: (() -> Void)?
-    override func mouseDown(with event: NSEvent) { onClick?() }
+
+    /// 画面标注交互：坐标是归一化的（0..1，左下原点）
+    var onCanvasDown: ((CGPoint) -> Bool)?
+    var onCanvasDrag: ((CGPoint) -> Void)?
+    var onCanvasUp: ((CGPoint) -> Bool)?
+    var videoSize = CGSize(width: 16, height: 9) { didSet { needsDisplay = true } }
+
+    private var pressPoint: NSPoint?
+    private var lastNorm: CGPoint?
+    private var canvasDragging = false
+    private var dragStarted = false
+
+    /// 预览里画面（等比居中）的实际矩形
+    private var videoRect: NSRect {
+        guard videoSize.width > 1, videoSize.height > 1 else { return bounds }
+        let s = min(bounds.width / videoSize.width, bounds.height / videoSize.height)
+        let w = videoSize.width * s, h = videoSize.height * s
+        return NSRect(x: (bounds.width - w) / 2, y: (bounds.height - h) / 2, width: w, height: h)
+    }
+
+    private func norm(_ p: NSPoint) -> CGPoint? {
+        let vr = videoRect
+        guard vr.width > 1, vr.height > 1, vr.contains(p) else { return nil }
+        return CGPoint(x: min(1, max(0, (p.x - vr.minX) / vr.width)),
+                       y: min(1, max(0, (p.y - vr.minY) / vr.height)))
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        pressPoint = p
+        canvasDragging = false
+        dragStarted = false
+        if let n = norm(p) {
+            lastNorm = n
+            if onCanvasDown?(n) == true { canvasDragging = true }
+        }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard canvasDragging else { return }
+        let p = convert(event.locationInWindow, from: nil)
+        guard let n = norm(p) else { return }
+        dragStarted = true
+        lastNorm = n
+        onCanvasDrag?(n)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        defer { pressPoint = nil; lastNorm = nil; canvasDragging = false; dragStarted = false }
+        if canvasDragging {
+            let p = convert(event.locationInWindow, from: nil)
+            _ = onCanvasUp?(norm(p) ?? lastNorm ?? CGPoint(x: 0, y: 0))
+            return
+        }
+        if onCanvasUp?(CGPoint(x: 0, y: 0)) == true { return }
+        onClick?()
+    }
     var player: AVPlayer? {
         didSet {
             layer?.addSublayer(playerLayer)

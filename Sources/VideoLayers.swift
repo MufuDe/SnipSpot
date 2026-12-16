@@ -2,11 +2,132 @@ import AppKit
 import AVFoundation
 import QuartzCore
 
+
+// MARK: - 画面标注（箭头 / 矩形 / 椭圆 / 高亮）
+
+enum VShape: Int, CaseIterable {
+    case arrow, rect, ellipse, highlight
+
+    var title: String {
+        switch self {
+        case .arrow: return "箭头"
+        case .rect: return "矩形"
+        case .ellipse: return "椭圆"
+        case .highlight: return "高亮"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .arrow: return "arrow.up.right"
+        case .rect: return "rectangle"
+        case .ellipse: return "circle"
+        case .highlight: return "highlighter"
+        }
+    }
+}
+
+/// 画一条标注。预览（y 向下的 NSView）和导出（y 向上的位图）共用这一份代码，
+/// 只是 flipY 不同，保证「看到什么就导出什么」。
+enum VDraw {
+
+    /// 高亮笔透明度，和截图工具一致：78/255 ≈ 31%
+    static let highlightAlpha: CGFloat = 78.0 / 255.0
+
+    static func width(_ l: VLayer, height: CGFloat) -> CGFloat {
+        max(1.5, height * min(max(l.strokeWidth, 0.0008), 0.12))
+    }
+
+    static func draw(_ l: VLayer, in rect: NSRect, flipY: Bool) {
+        guard rect.width > 1, rect.height > 1 else { return }
+        func pt(_ p: CGPoint) -> NSPoint {
+            let y = flipY ? (1 - p.y) : p.y
+            return NSPoint(x: rect.minX + p.x * rect.width, y: rect.minY + y * rect.height)
+        }
+        let w = width(l, height: rect.height)
+        let color = l.stroke
+
+        switch l.shape {
+        case .rect, .ellipse:
+            let a = pt(l.p1), b = pt(l.p2)
+            let r = NSRect(x: min(a.x, b.x), y: min(a.y, b.y),
+                           width: abs(b.x - a.x), height: abs(b.y - a.y))
+            guard r.width > 1, r.height > 1 else { return }
+            let path = l.shape == .rect ? NSBezierPath(rect: r) : NSBezierPath(ovalIn: r)
+            path.lineWidth = w
+            color.setStroke()
+            path.stroke()
+
+        case .highlight:
+            let path = NSBezierPath()
+            path.move(to: pt(l.p1))
+            path.line(to: pt(l.p2))
+            path.lineWidth = w
+            path.lineCapStyle = .round
+            color.withAlphaComponent(highlightAlpha).setStroke()
+            path.stroke()
+
+        case .arrow:
+            let a = pt(l.p1), b = pt(l.p2)
+            let dx = b.x - a.x, dy = b.y - a.y
+            let len = sqrt(dx * dx + dy * dy)
+            guard len > 1 else { return }
+            let ux = dx / len, uy = dy / len
+            let head = min(max(11, w * 4.4), len * 0.9)
+            let shaft = max(0, len - head * 0.85)
+
+            let line = NSBezierPath()
+            line.move(to: a)
+            line.line(to: NSPoint(x: a.x + ux * shaft, y: a.y + uy * shaft))
+            line.lineWidth = w
+            line.lineCapStyle = .round
+            color.setStroke()
+            line.stroke()
+
+            let half = head * 0.42
+            let tri = NSBezierPath()
+            tri.move(to: b)
+            tri.line(to: NSPoint(x: b.x - ux * head - uy * half, y: b.y - uy * head + ux * half))
+            tri.line(to: NSPoint(x: b.x - ux * head + uy * half, y: b.y - uy * head - ux * half))
+            tri.close()
+            color.setFill()
+            tri.fill()
+        }
+    }
+
+    /// 导出用：把这一条标注画成整幅画布大小的透明位图（位置/粗细都不随时间变，所以每条只渲染一次）
+    static func image(_ l: VLayer, canvas: CGSize) -> CIImage? {
+        let w = Int(canvas.width.rounded()), h = Int(canvas.height.rounded())
+        guard w > 1, h > 1,
+              let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                         bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                         isPlanar: false, colorSpaceName: .deviceRGB,
+                                         bytesPerRow: 0, bitsPerPixel: 0) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        if let ctx = NSGraphicsContext(bitmapImageRep: rep) {
+            NSGraphicsContext.current = ctx
+            ctx.cgContext.setShouldAntialias(true)
+            draw(l, in: NSRect(origin: .zero, size: canvas), flipY: false)
+            ctx.flushGraphics()
+        }
+        NSGraphicsContext.restoreGraphicsState()
+        guard let cg = rep.cgImage else { return nil }
+        return CIImage(cgImage: cg)
+    }
+
+    /// 包住一条标注的归一化矩形（点选用，带一点外扩）
+    static func bounds(_ l: VLayer, pad: CGFloat = 0.02) -> CGRect {
+        let x = min(l.p1.x, l.p2.x), y = min(l.p1.y, l.p2.y)
+        let w = abs(l.p2.x - l.p1.x), h = abs(l.p2.y - l.p1.y)
+        return CGRect(x: x - pad, y: y - pad, width: w + pad * 2, height: h + pad * 2)
+    }
+}
+
 // MARK: - 图层模型
 
 struct VLayer {
     enum Kind: Int, CaseIterable {
-        case zoom, text, blur, speed, freeze
+        case zoom, text, blur, speed, freeze, draw
         var title: String {
             switch self {
             case .zoom: return "缩放"
@@ -14,6 +135,7 @@ struct VLayer {
             case .blur: return "遮挡"
             case .speed: return "速度"
             case .freeze: return "冻结"
+            case .draw: return "标注"
             }
         }
         var symbol: String {
@@ -23,6 +145,7 @@ struct VLayer {
             case .blur: return "eye.slash"
             case .speed: return "speedometer"
             case .freeze: return "pause.circle"
+            case .draw: return "pencil.tip"
             }
         }
         var color: NSColor {
@@ -32,6 +155,7 @@ struct VLayer {
             case .blur: return NSColor(srgbRed: 0.55, green: 0.55, blue: 0.62, alpha: 1)
             case .speed: return NSColor(srgbRed: 0.42, green: 0.85, blue: 0.60, alpha: 1)
             case .freeze: return NSColor(srgbRed: 0.92, green: 0.45, blue: 0.72, alpha: 1)
+            case .draw: return NSColor(srgbRed: 1.0, green: 0.40, blue: 0.30, alpha: 1)
             }
         }
     }
@@ -48,7 +172,20 @@ struct VLayer {
     var blockRect = CGRect(x: 0.25, y: 0.3, width: 0.5, height: 0.4)  // 遮挡区域（归一化）
     var rate: CGFloat = 2.0                   // 速度倍率
 
+    // 画面标注（kind == .draw）
+    var shape: VShape = .arrow
+    var p1 = CGPoint(x: 0.24, y: 0.62)        // 起点（归一化，左下原点）
+    var p2 = CGPoint(x: 0.58, y: 0.40)        // 终点
+    var stroke = NSColor(srgbRed: 1.0, green: 0.23, blue: 0.19, alpha: 1)
+    var strokeWidth: CGFloat = 0.008          // 线宽 = 画面高度 × 这个值
+
     var end: Double { start + duration }
+
+    /// 线宽按 1080p 折算成像素，给界面显示用
+    var strokePx: CGFloat {
+        get { (strokeWidth * 1080).rounded() }
+        set { strokeWidth = max(2, min(120, newValue)) / 1080 }
+    }
 }
 
 // MARK: - 图层轨道
@@ -67,7 +204,7 @@ final class LayerTrackView: NSView {
 
     override var isFlipped: Bool { true }
 
-    private var laneH: CGFloat { 12 }
+    private var laneH: CGFloat { max(8, (bounds.height - 4) / CGFloat(max(1, VLayer.Kind.allCases.count))) }
 
     private func x(for t: Double) -> CGFloat {
         guard duration > 0 else { return 0 }
@@ -189,6 +326,10 @@ final class LayerOverlayView: NSView {
     var layers: [VLayer] = [] { didSet { needsDisplay = true } }
     var currentTime: Double = 0 { didSet { needsDisplay = true } }
     var videoSize = CGSize(width: 16, height: 9) { didSet { needsDisplay = true } }
+    /// 正在拖出来的一笔（还没提交）
+    var draft: VLayer? { didSet { needsDisplay = true } }
+    /// 当前选中的标注（画个虚线框提示能拖）
+    var selectedDraw: Int? { didSet { needsDisplay = true } }
 
     override var isFlipped: Bool { true }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
@@ -228,8 +369,30 @@ final class LayerOverlayView: NSView {
                 a[.shadow] = shadow
                 (l.text as NSString).draw(at: NSPoint(x: cx - size.width / 2, y: cy - size.height / 2),
                                           withAttributes: a)
+            case .draw:
+                VDraw.draw(l, in: vr, flipY: true)
             default:
                 break
+            }
+        }
+        if let d = draft, d.kind == .draw {
+            VDraw.draw(d, in: vr, flipY: true)
+        }
+        if let sel = selectedDraw, sel < layers.count, layers[sel].kind == .draw {
+            let b = VDraw.bounds(layers[sel])
+            let r = NSRect(x: vr.minX + b.minX * vr.width,
+                           y: vr.minY + (1 - b.maxY) * vr.height,
+                           width: b.width * vr.width, height: b.height * vr.height)
+            let box = NSBezierPath(rect: r)
+            box.lineWidth = 1
+            let dash: [CGFloat] = [4, 3]
+            box.setLineDash(dash, count: dash.count, phase: 0)
+            NSColor.white.withAlphaComponent(0.85).setStroke()
+            box.stroke()
+            NSColor(srgbRed: 0.04, green: 0.52, blue: 1, alpha: 1).setFill()
+            for p in [NSPoint(x: r.minX, y: r.minY), NSPoint(x: r.maxX, y: r.minY),
+                      NSPoint(x: r.minX, y: r.maxY), NSPoint(x: r.maxX, y: r.maxY)] {
+                NSRect(x: p.x - 3, y: p.y - 3, width: 6, height: 6).fill()
             }
         }
     }
@@ -342,7 +505,7 @@ enum VEComposition {
             var opacity: CGFloat
         }
         var overlays: [Overlay] = []
-        for l in layers where l.kind == .text || l.kind == .blur {
+        for l in layers where l.kind == .text || l.kind == .blur || l.kind == .draw {
             let a = mapTime(l.start), b = mapTime(l.end)
             if l.kind == .blur {
                 let r = CGRect(x: l.blockRect.minX * size.width,
@@ -350,6 +513,10 @@ enum VEComposition {
                                width: l.blockRect.width * size.width,
                                height: l.blockRect.height * size.height)
                 overlays.append(Overlay(a: a, b: b, image: nil, blur: r, opacity: l.opacity))
+            } else if l.kind == .draw {
+                if let img = VDraw.image(l, canvas: size) {
+                    overlays.append(Overlay(a: a, b: b, image: img, blur: nil, opacity: 1))
+                }
             } else if let img = textImage(l, canvas: size) {
                 overlays.append(Overlay(a: a, b: b, image: img, blur: nil, opacity: 1))
             }

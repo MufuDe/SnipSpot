@@ -46,13 +46,18 @@ final class VideoEditor: NSObject, NSWindowDelegate {
     private var videoSize = CGSize(width: 16, height: 9)
 
     // 画面标注
-    private let shapeSeg = NSSegmentedControl(labels: ["指针"] + VShape.allCases.map { $0.title },
-                                              trackingMode: .selectOne, target: nil, action: nil)
+    private let drawBar = NSView()                       // 深色参数条（配色同截图编辑）
+    private let shapeBar = SegBar(items: ["指针"] + VShape.allCases.map { $0.title })
+    private let styleBar = SegBar(items: ["实线", "虚线"])
+    private let headBar = SegBar(items: ["右", "左", "双", "无"])
     private let colorWell = NSColorWell(frame: .zero)
     private let drawTip = NSTextField(labelWithString: "选形状后在预览上拖一下，就画出一条标注")
     private var pendingShape: VShape?
     private var pendingColor = NSColor(srgbRed: 1.0, green: 0.23, blue: 0.19, alpha: 1)
     private var pendingWidthPx: CGFloat = 9
+    private var pendingDashed = false
+    private var pendingHead = 0
+    private var barTopAnchor: CGFloat = 0
     private var draftLayer: VLayer?
     private var moveFrom: CGPoint?
     private var moveOrigin: (CGPoint, CGPoint)?
@@ -186,16 +191,24 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         deleteButton.controlSize = .small
         content.addSubview(deleteButton)
 
-        shapeSeg.target = self
-        shapeSeg.action = #selector(shapeSegChanged)
-        shapeSeg.segmentStyle = .rounded
-        shapeSeg.selectedSegment = 0
-        content.addSubview(shapeSeg)
+        drawBar.wantsLayer = true
+        drawBar.layer?.backgroundColor = NSColor(srgbRed: 0.129, green: 0.133, blue: 0.149, alpha: 1).cgColor
+        drawBar.layer?.cornerRadius = 8
+        drawBar.layer?.borderWidth = 0.5
+        drawBar.layer?.borderColor = NSColor.white.withAlphaComponent(0.16).cgColor
+        content.addSubview(drawBar)
+
+        shapeBar.selectedIndex = 0
+        headBar.isHidden = true
+        shapeBar.onSelect = { [weak self] i in self?.shapeChanged(i) }
+        styleBar.onSelect = { [weak self] i in self?.styleChanged(i) }
+        headBar.onSelect = { [weak self] i in self?.headChanged(i) }
+        for v in [shapeBar, styleBar, headBar] { drawBar.addSubview(v) }
 
         colorWell.color = pendingColor
         colorWell.target = self
         colorWell.action = #selector(colorWellChanged)
-        content.addSubview(colorWell)
+        drawBar.addSubview(colorWell)
 
         drawTip.font = .systemFont(ofSize: 11)
         drawTip.textColor = .tertiaryLabelColor
@@ -288,10 +301,21 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         layerValue.frame = NSRect(x: W - pad - 52, y: y - 56, width: 52, height: 18)
         deleteButton.frame = NSRect(x: W - pad - panelW, y: y - 88, width: 100, height: 24)
 
-        // 画面标注：形状 + 颜色 + 提示
-        shapeSeg.frame = NSRect(x: W - pad - panelW, y: y - 122, width: panelW - 44, height: 24)
-        colorWell.frame = NSRect(x: W - pad - 40, y: y - 122, width: 40, height: 24)
-        drawTip.frame = NSRect(x: W - pad - panelW, y: y - 142, width: panelW, height: 16)
+        // 画面标注：深色参数条（形状 / 线型 / 箭头朝向 + 颜色）
+        barTopAnchor = y - 130
+        let barH: CGFloat = headBar.isHidden ? 68 : 96
+        var barY = barTopAnchor - barH
+        if barY < 10 { barY = 10 }
+        drawBar.frame = NSRect(x: W - pad - panelW, y: barY, width: panelW, height: barH)
+        let inner = drawBar.bounds.insetBy(dx: 8, dy: 8)
+        var rowY = inner.maxY - 22
+        shapeBar.frame = NSRect(x: inner.minX, y: rowY, width: inner.width - 44, height: 22)
+        colorWell.frame = NSRect(x: inner.maxX - 38, y: rowY, width: 38, height: 22)
+        rowY -= 28
+        styleBar.frame = NSRect(x: inner.minX, y: rowY, width: inner.width, height: 22)
+        rowY -= 28
+        headBar.frame = NSRect(x: inner.minX, y: rowY, width: inner.width, height: 22)
+        drawTip.frame = NSRect(x: W - pad - panelW, y: barY - 20, width: panelW, height: 16)
         previewView.frame = NSRect(x: pad, y: 182, width: previewW, height: max(120, H - 182 - pad))
         layerOverlay.frame = previewView.bounds
     }
@@ -469,6 +493,8 @@ final class VideoEditor: NSObject, NSWindowDelegate {
             l.shape = .arrow
             l.stroke = pendingColor
             l.strokePx = pendingWidthPx
+            l.dashed = pendingDashed
+            l.head = pendingHead
             l.duration = min(3.0, maxDur)
         }
         layers.append(l)
@@ -504,18 +530,43 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         return t.isFinite ? t : trimStart
     }
 
-    @objc private func shapeSegChanged() {
-        let i = shapeSeg.selectedSegment
+    private func shapeChanged(_ i: Int) {
         if i <= 0 {
             pendingShape = nil
+            headBar.isHidden = true
+            relayoutBar()
             drawTip.stringValue = "选形状后在预览上拖一下，就画出一条标注"
             return
         }
         let shape = VShape(rawValue: i - 1) ?? .arrow
         pendingShape = shape
+        headBar.isHidden = shape != .arrow
+        relayoutBar()
         drawTip.stringValue = "拖一下画\(shape.title)；画出后可拖动挪位置，空格播放"
+        // 只决定「下一笔」画什么，不改已经画好的那一笔的形状——改形状等于换了个标注，容易误操作
         if let sel = selectedLayer, sel < layers.count, layers[sel].kind == .draw {
-            layers[sel].shape = shape
+            headBar.isHidden = layers[sel].shape != .arrow
+        }
+        refreshLayers()
+    }
+
+    /// 箭头朝向那一行只在画箭头时出现，条子的高度跟着变
+    private func relayoutBar() {
+        if let content = window.contentView { layout(in: content) }
+    }
+
+    private func styleChanged(_ i: Int) {
+        pendingDashed = i == 1
+        if let sel = selectedLayer, sel < layers.count, layers[sel].kind == .draw {
+            layers[sel].dashed = pendingDashed
+            refreshLayers()
+        }
+    }
+
+    private func headChanged(_ i: Int) {
+        pendingHead = i
+        if let sel = selectedLayer, sel < layers.count, layers[sel].kind == .draw {
+            layers[sel].head = i
             refreshLayers()
         }
     }
@@ -550,6 +601,8 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         l.p2 = p
         l.stroke = pendingColor
         l.strokePx = pendingWidthPx
+        l.dashed = pendingDashed
+        l.head = pendingHead
         draftLayer = l
         layerOverlay.draft = l
         return true
@@ -657,9 +710,19 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         layerTitle.stringValue = "图层：\(l.kind.title)  \(fmt(l.start))→\(fmt(l.end))"
         layerText.isHidden = l.kind != .text
         if l.kind == .draw {
-            shapeSeg.selectedSegment = l.shape.rawValue + 1
+            shapeBar.selectedIndex = l.shape.rawValue + 1
+            styleBar.selectedIndex = l.dashed ? 1 : 0
+            headBar.selectedIndex = min(3, max(0, l.head))
+            let wantHidden = l.shape != .arrow
+            if wantHidden != headBar.isHidden { headBar.isHidden = wantHidden; relayoutBar() }
+            colorWell.color = l.stroke
+            pendingShape = l.shape
+            pendingDashed = l.dashed
+            pendingHead = l.head
+            pendingColor = l.stroke
+            pendingWidthPx = l.strokePx
         } else if pendingShape == nil {
-            shapeSeg.selectedSegment = 0
+            shapeBar.selectedIndex = 0
         }
         layerText.stringValue = l.text
         layerSlider.isHidden = (l.kind == .text)
@@ -737,10 +800,19 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         }
     }
 
+    /// 调试：图层摘要
+    func debugLayerSummary() -> [String] {
+        layers.map { l in
+            String(format: "%@ shape=%d p1=(%.2f,%.2f) p2=(%.2f,%.2f) dash=%d head=%d w=%.0f",
+                   l.kind.title, l.shape.rawValue, l.p1.x, l.p1.y, l.p2.x, l.p2.y,
+                   l.dashed ? 1 : 0, l.head, l.strokePx)
+        }
+    }
+
     /// 调试：模拟一次拖拽画标注，返回 (图层数, 起点, 终点)
     func debugSimulateDraw(_ shape: VShape, from a: CGPoint, to b: CGPoint) -> (Int, CGPoint, CGPoint) {
-        shapeSeg.selectedSegment = shape.rawValue + 1
-        shapeSegChanged()
+        shapeBar.selectedIndex = shape.rawValue + 1
+        shapeChanged(shape.rawValue + 1)
         _ = canvasDown(a)
         canvasDrag(b)
         _ = canvasUp(b)
@@ -751,14 +823,18 @@ final class VideoEditor: NSObject, NSWindowDelegate {
     /// 调试：加几条标注（供 --test-editor-draw 用）
     func debugAddDrawLayers() {
         let specs: [(VShape, CGPoint, CGPoint, NSColor, CGFloat)] = [
-            (.arrow, CGPoint(x: 0.10, y: 0.80), CGPoint(x: 0.42, y: 0.55), NSColor.systemRed, 8),
-            (.rect, CGPoint(x: 0.50, y: 0.78), CGPoint(x: 0.72, y: 0.55), NSColor.systemYellow, 6),
-            (.ellipse, CGPoint(x: 0.74, y: 0.78), CGPoint(x: 0.92, y: 0.55), NSColor.systemGreen, 6),
-            (.highlight, CGPoint(x: 0.10, y: 0.30), CGPoint(x: 0.55, y: 0.30), NSColor.systemYellow, 26),
+            (.arrow, CGPoint(x: 0.10, y: 0.86), CGPoint(x: 0.42, y: 0.66), NSColor.systemRed, 8),
+            (.arrow, CGPoint(x: 0.52, y: 0.86), CGPoint(x: 0.86, y: 0.86), NSColor.systemOrange, 6),
+            (.rect, CGPoint(x: 0.50, y: 0.58), CGPoint(x: 0.72, y: 0.38), NSColor.systemYellow, 6),
+            (.ellipse, CGPoint(x: 0.74, y: 0.58), CGPoint(x: 0.92, y: 0.38), NSColor.systemGreen, 6),
+            (.highlight, CGPoint(x: 0.10, y: 0.24), CGPoint(x: 0.55, y: 0.24), NSColor.systemYellow, 26),
         ]
-        for s in specs {
+        for (i, s) in specs.enumerated() {
             var l = VLayer(kind: .draw, start: 0, duration: 3.0)
             l.shape = s.0; l.p1 = s.1; l.p2 = s.2; l.stroke = s.3; l.strokePx = s.4
+            if i == 1 { l.head = 2 }        // 双箭头
+            if i == 2 { l.dashed = true }   // 虚线矩形
+            if i == 4 { l.dashed = true }   // 虚线高亮
             layers.append(l)
         }
         selectedLayer = 1

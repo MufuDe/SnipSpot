@@ -98,7 +98,8 @@ final class ToolOptionsBar: NSView {
     func configure(tool: Tool, width: CGFloat, lineStyle: LineStyle,
                    arrowHead: ArrowHead, fontName: String, fontSize: CGFloat) {
         let showWidth = tool != .text
-        let showStyle = tool == .rect || tool == .ellipse || tool == .arrow || tool == .pen
+        let showStyle = tool == .rect || tool == .ellipse || tool == .arrow
+            || tool == .pen || tool == .highlight
         let showHead = tool == .arrow
         let showFont = tool == .text
 
@@ -115,6 +116,9 @@ final class ToolOptionsBar: NSView {
         case .text:
             slider.minValue = 10
             slider.maxValue = 72
+        case .highlight:
+            slider.minValue = 4
+            slider.maxValue = 60
         default:
             slider.minValue = 1
             slider.maxValue = 20

@@ -1,7 +1,7 @@
 import AppKit
 
 enum Tool: Int, CaseIterable {
-    case rect, ellipse, arrow, pen, text, mosaic, number
+    case rect, ellipse, arrow, pen, text, mosaic, number, highlight
 
     var symbol: String {
         switch self {
@@ -12,6 +12,7 @@ enum Tool: Int, CaseIterable {
         case .text: return "textformat"
         case .mosaic: return "circle.grid.3x3.fill"
         case .number: return "1.circle.fill"
+        case .highlight: return "highlighter"
         }
     }
 
@@ -24,6 +25,7 @@ enum Tool: Int, CaseIterable {
         case .text: return "文字"
         case .mosaic: return "马赛克"
         case .number: return "序号"
+        case .highlight: return "高亮"
         }
     }
 }
@@ -107,6 +109,20 @@ enum AnnotationRenderer {
                 path.lineJoinStyle = .round
                 if a.lineStyle == .dashed { path.setLineDash([max(4, a.width * 3), max(3, a.width * 2)], count: 2, phase: 0) }
                 a.color.setStroke()
+                path.stroke()
+            case .highlight:
+                guard a.points.count > 1 else { break }
+                let path = NSBezierPath()
+                path.move(to: a.points[0])
+                for p in a.points.dropFirst() { path.line(to: p) }
+                path.lineWidth = a.width
+                path.lineCapStyle = .round
+                path.lineJoinStyle = .round
+                if a.lineStyle == .dashed {
+                    path.setLineDash([max(4, a.width * 3), max(3, a.width * 2)], count: 2, phase: 0)
+                }
+                // 马克笔：半透明压在文字上，字还看得清
+                a.color.withAlphaComponent(78.0 / 255.0).setStroke()
                 path.stroke()
             case .text:
                 let attrs: [NSAttributedString.Key: Any] = [

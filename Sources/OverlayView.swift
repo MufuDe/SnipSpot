@@ -43,6 +43,7 @@ final class OverlayView: NSView {
     var lineWidth: CGFloat = 3
     /// 马赛克颗粒（每个块的边长，pt）
     private var mosaicWidth: CGFloat = 14
+    private var highlightWidth: CGFloat = 18
     /// 实线 / 虚线
     private var lineStyle: LineStyle = .solid
     /// 箭头方向
@@ -499,7 +500,7 @@ final class OverlayView: NSView {
         }
         if var d = drafting {
             d.end = p
-            if d.kind == .pen { d.points.append(p) }
+            if d.kind == .pen || d.kind == .highlight { d.points.append(p) }
             drafting = d
             needsDisplay = true
         }
@@ -542,7 +543,8 @@ final class OverlayView: NSView {
                 d.end = p
                 drafting = nil
                 let r = AnnotationRenderer.normalized(d.start, d.end)
-                let valid = d.kind == .pen ? d.points.count > 2 : (r.width > 3 || r.height > 3)
+                let freehand = d.kind == .pen || d.kind == .highlight
+                let valid = freehand ? d.points.count > 2 : (r.width > 3 || r.height > 3)
                 if valid {
                     addAnnotation(d)
                 } else if d.kind == .mosaic, r.width > 1 {
@@ -1057,6 +1059,7 @@ final class OverlayView: NSView {
         switch t {
         case .mosaic: return mosaicWidth
         case .text: return textFontSize
+        case .highlight: return highlightWidth
         default: return lineWidth
         }
     }
@@ -1080,12 +1083,14 @@ final class OverlayView: NSView {
             textFontName = last.fontName
         case .mosaic:
             mosaicWidth = last.width
+        case .highlight:
+            highlightWidth = last.width
         case .number:
             break
         default:
             lineWidth = last.width
         }
-        if tool == .rect || tool == .ellipse || tool == .arrow || tool == .pen {
+        if tool == .rect || tool == .ellipse || tool == .arrow || tool == .pen || tool == .highlight {
             lineStyle = last.lineStyle
         }
         if tool == .arrow { arrowHeadStyle = last.arrowHead }
@@ -1109,6 +1114,7 @@ final class OverlayView: NSView {
         switch tool {
         case .mosaic: mosaicWidth = v
         case .text: textFontSize = v
+        case .highlight: highlightWidth = v
         default: lineWidth = v
         }
         if let i = annotations.indices.last, annotations[i].kind == tool {

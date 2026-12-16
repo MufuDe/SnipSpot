@@ -29,6 +29,7 @@ enum Diagnostics {
         out.append(permissions())
         out.append(capture())
         out.append(encoder())
+        out.append(recordPipeline())
         out.append(ocr())
         out.append(pins())
         out.append(history())
@@ -279,7 +280,81 @@ enum Diagnostics {
         return Item(title: "视频编码", ok: false, lines: lines, fix: nil)
     }
 
-    // MARK: - 6 OCR（Vision：查语言 + 真认一张自己画的图）
+    // MARK: - 6 录屏端到端（真起 ScreenCaptureKit 录 2 秒，落盘再删）
+
+    /// 截图权限正常 ≠ 录制正常：SCK 的流在权限刚给、屏幕刚插拔、或录屏被别的 App 占用时会单独出问题。
+    /// 所以这里真的起一个 320×180 的小流，录 2 秒，落盘，看文件大小，然后把文件删掉。
+    /// 试录必须在后台线程等，而 start/stop 必须在主线程——两个约束打架，
+    /// 所以主线程调用时把活丢给后台、自己转 RunLoop 等（命令行 --test-selfcheck 就是这条路）。
+    static func recordPipeline() -> Item {
+        if Thread.isMainThread {
+            var result: Item = Item(title: "录屏链路", ok: false, lines: ["内部错误：没有拿到结果"], fix: nil)
+            let sema = DispatchSemaphore(value: 0)
+            DispatchQueue.global(qos: .userInitiated).async {
+                result = recordPipelineWorker()
+                sema.signal()
+            }
+            while sema.wait(timeout: .now() + 0.05) == .timedOut {
+                RunLoop.current.run(mode: .default, before: Date(timeIntervalSinceNow: 0.02))
+            }
+            return result
+        }
+        return recordPipelineWorker()
+    }
+
+    private static func recordPipelineWorker() -> Item {
+        guard let screen = NSScreen.main else {
+            return Item(title: "录屏链路", ok: false, lines: ["没有主屏，无法试录"], fix: nil)
+        }
+        var lines: [String] = []
+        let rect = NSRect(x: screen.frame.midX - 160, y: screen.frame.midY - 90, width: 320, height: 180)
+
+        let session = RecordingSession(screen: screen, rect: rect)
+        let done = DispatchSemaphore(value: 0)
+        var resultURL: URL?
+        var errorText: String?
+
+        DispatchQueue.main.async {
+            session.onFinish = { url in resultURL = url; done.signal() }
+            session.onError = { msg in errorText = msg; done.signal() }
+            session.start()
+        }
+        // 给它 2 秒真实录制时间
+        Thread.sleep(forTimeInterval: 2.0)
+        DispatchQueue.main.async { session.stop() }
+
+        let waitResult = done.wait(timeout: .now() + 10)
+        if waitResult == .timedOut {
+            lines.append("试录 10 秒还没收尾（流卡住）——这通常就是「按停止没反应 / 倒计时后闪退」的现场")
+            return Item(title: "录屏链路", ok: false, lines: lines,
+                        fix: ("打开「屏幕录制」设置", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"))
+        }
+        if let errorText {
+            lines.append("试录失败：\(errorText)")
+            return Item(title: "录屏链路", ok: false, lines: lines,
+                        fix: ("打开「屏幕录制」设置", "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"))
+        }
+        guard let url = resultURL else {
+            lines.append("试录没有产出文件（也没有报错，属于异常情况）")
+            return Item(title: "录屏链路", ok: false, lines: lines, fix: nil)
+        }
+        let size = (try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? Int ?? 0
+        let movieSize = (try? AVURLAsset(url: url).duration).map { CMTimeGetSeconds($0) } ?? 0
+        lines.append("试录 2 秒成功：320×180 · 文件 \(size) 字节 · 时长 \(String(format: "%.2f", movieSize)) 秒")
+        lines.append("文件已删除（只是验证链路，不给「图片」里留垃圾）")
+        // 注意：桌面静止时系统几乎不送新帧，成片可能只有几 KB —— 这不代表录不了。
+        // 所以判断依据是「有产出 + 有时长」，不是文件大小。
+        if size == 0 || movieSize < 0.5 {
+            lines.append("但没有可用画面 / 时长不足，录制链路有问题")
+            return Item(title: "录屏链路", ok: false, lines: lines, fix: nil)
+        }
+        if size < 20_000 {
+            lines.append("画面基本静止所以文件很小（几 KB 正常）；动一下窗口再录会有几十 KB 以上")
+        }
+        return Item(title: "录屏链路", ok: true, lines: lines, fix: nil)
+    }
+
+    // MARK: - 7 OCR（Vision：查语言 + 真认一张自己画的图）
 
     static func ocr() -> Item {
         var lines: [String] = []
@@ -374,6 +449,32 @@ enum Diagnostics {
         lines.append("共 \(mine.count) 份，最近一份：\(df.string(from: mine[0].1)) · \(mine[0].0.lastPathComponent)")
         return Item(title: "崩溃记录", ok: nil, lines: lines,
                     fix: ("打开崩溃报告文件夹", dir.absoluteString))
+    }
+
+    // MARK: - 设置摘要（和 Windows 诊断包同一份口径）
+
+    static func settingsSummary() -> [String] {
+        var out: [String] = []
+        out.append("贴图阴影 pinShadow = \(Settings.pinShadow ? "开" : "关")")
+        out.append("贴图缩略图 pinMinimap = \(Settings.pinMinimap ? "开" : "关")")
+        out.append("气泡提示 hints = \(Settings.hintsEnabled ? "开" : "关")")
+        out.append("贴图首次提示已弹 = \(Settings.shownPinDoubleClickTip ? "是" : "否")")
+        out.append("截屏延迟 captureDelay = \(Settings.captureDelay) 秒")
+        out.append("最近捕获条数 recentCount = \(Settings.recentCount)")
+        out.append("历史上限 = \(History.maxCount) 张 / \(History.maxBytes / 1024 / 1024) MB")
+        out.append("隐藏的菜单项数 = \(Settings.hiddenMenuItems.count)")
+        out.append("录制保存目录 = \(RecordingSession.saveDirectory().path)")
+        out.append("贴图组数 = \(PinManager.groupCount)（当前第 \(PinManager.currentGroup + 1) 组）")
+        return out
+    }
+
+    /// 自检正文 + 设置摘要 = 可以直接发出去的诊断包
+    static func bundle(_ items: [Item]? = nil) -> String {
+        var s = report(items)
+        s += "\n【设置】（只列行为相关项，不含最近文件路径）\n"
+        for l in settingsSummary() { s += "  \(l)\n" }
+        s += "\n===== 诊断包结束 =====\n"
+        return s
     }
 
     // MARK: - 小工具

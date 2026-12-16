@@ -2790,6 +2790,9 @@ extension OverlayView {
         path.lineWidth = 1
         path.stroke()
 
+        // 预览面板先画：四个角的手柄永远盖在它上面，不会被缩略图吃掉
+        drawQuadPreviewPanel()
+
         // 四个角的手柄
         for (i, q) in quadPoints.enumerated() {
             let selected = i == quadActive
@@ -2817,22 +2820,67 @@ extension OverlayView {
             label.draw(at: NSPoint(x: q.x + r + 4, y: q.y - ls.height / 2), withAttributes: nameAttrs)
         }
 
-        drawQuadPreviewPanel()
         drawQuadBar()
         drawQuadHint()
+    }
+
+    /// 预览面板尺寸（跟着当前输出比例走）
+    private func quadPanelSize() -> NSSize {
+        guard let pv = quadPreview else { return .zero }
+        return NSSize(width: pv.size.width + 20, height: pv.size.height + 20 + 18)
+    }
+
+    private func quadPanelDistance(_ p: NSPoint, _ r: NSRect) -> CGFloat {
+        let dx = max(max(r.minX - p.x, 0), p.x - r.maxX)
+        let dy = max(max(r.minY - p.y, 0), p.y - r.maxY)
+        return sqrt(dx * dx + dy * dy)
+    }
+
+    /// 预览面板该放哪个角：默认右上；只要有角点被它压住，就换到离四个角点最远的那个角
+    /// （顺序按 右上 → 左上 → 左下 → 右下，平分时优先前面的）
+    private func quadPanelRect() -> NSRect {
+        let s = quadPanelSize()
+        guard s.width > 1, s.height > 1 else { return .zero }
+        let m: CGFloat = 20
+        let origins = [
+            NSPoint(x: bounds.width - s.width - m, y: m),
+            NSPoint(x: m, y: m),
+            NSPoint(x: m, y: bounds.height - s.height - m),
+            NSPoint(x: bounds.width - s.width - m, y: bounds.height - s.height - m)
+        ]
+        var best = NSRect(origin: origins[0], size: s)
+        var bestScore = -CGFloat.greatestFiniteMagnitude
+        for (i, o) in origins.enumerated() {
+            let r = NSRect(origin: o, size: s)
+            guard r.minX >= -1, r.minY >= -1,
+                  r.maxX <= bounds.width + 1, r.maxY <= bounds.height + 1 else { continue }
+            var score = CGFloat.greatestFiniteMagnitude
+            for q in quadPoints { score = min(score, quadPanelDistance(q, r)) }
+            // 和底部/顶部的操作条打架也要扣分，宁可放到对角
+            if quadBarRect != .zero, r.intersects(quadBarRect.insetBy(dx: -8, dy: -8)) { score -= 400 }
+            score -= CGFloat(i) * 0.5
+            if score > bestScore { bestScore = score; best = r }
+        }
+        return best
     }
 
     private func drawQuadPreviewPanel() {
         guard let pv = quadPreview else { return }
         let pad: CGFloat = 10
         let capH: CGFloat = 18
-        let w = pv.size.width + pad * 2
-        let h = pv.size.height + pad * 2 + capH
-        let panel = NSRect(x: bounds.width - w - 20, y: 20, width: w, height: h)
+        let panel = quadPanelRect()
+        guard panel.width > 1 else { return }
+        // 正在拖某个角、而那个角还是被面板压着：面板半透明，别把角点盖死
+        var faded = false
+        let watch = quadDragIndex.map { [$0] } ?? Array(quadPoints.indices)
+        for i in watch {
+            let q = quadPoints[i]
+            if panel.insetBy(dx: -14, dy: -14).contains(q) { faded = true }
+        }
         let card = NSBezierPath(roundedRect: panel, xRadius: 10, yRadius: 10)
-        NSColor.black.withAlphaComponent(0.72).setFill()
+        NSColor.black.withAlphaComponent(faded ? 0.26 : 0.72).setFill()
         card.fill()
-        NSColor.white.withAlphaComponent(0.16).setStroke()
+        NSColor.white.withAlphaComponent(faded ? 0.10 : 0.16).setStroke()
         card.lineWidth = 1
         card.stroke()
         ImageDraw.upright(pv, in: NSRect(x: panel.minX + pad, y: panel.minY + pad + capH,
@@ -2840,7 +2888,7 @@ extension OverlayView {
         let text = "校正预览 · \(Int(quadOutSize.width.rounded())) × \(Int(quadOutSize.height.rounded()))"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 11, weight: .medium),
-            .foregroundColor: NSColor.white.withAlphaComponent(0.9)
+            .foregroundColor: NSColor.white.withAlphaComponent(faded ? 0.55 : 0.9)
         ]
         (text as NSString).draw(at: NSPoint(x: panel.minX + pad, y: panel.minY + 4), withAttributes: attrs)
     }

@@ -23,6 +23,7 @@ final class DiagnosticsWindowController: NSObject, NSWindowDelegate {
     private var window: NSWindow?
     private let textView = NSTextView()
     private let status = NSTextField(labelWithString: "")
+    private var lastItems: [Diagnostics.Item] = []
     private let fixStack = NSStackView()
 
     private override init() {
@@ -87,6 +88,7 @@ final class DiagnosticsWindowController: NSObject, NSWindowDelegate {
         row.autoresizingMask = [.width, .maxYMargin]
         row.addArrangedSubview(button("重新自检", #selector(rerun)))
         row.addArrangedSubview(button("复制全部", #selector(copyAll)))
+        row.addArrangedSubview(button("复制诊断包", #selector(copyBundle)))
         row.addArrangedSubview(button("另存为…", #selector(saveAs)))
         row.addArrangedSubview(NSView())   // 撑开，关闭靠右
         row.addArrangedSubview(button("关闭", #selector(closeWindow)))
@@ -114,6 +116,7 @@ final class DiagnosticsWindowController: NSObject, NSWindowDelegate {
             DispatchQueue.main.async {
                 guard let self else { return }
                 self.textView.string = text
+                self.lastItems = items
                 let bad = items.filter { $0.ok == false }
                 self.status.stringValue = bad.isEmpty
                     ? "自检完成 · 各项正常（⌘A ⌘C 可复制）"
@@ -158,6 +161,21 @@ final class DiagnosticsWindowController: NSObject, NSWindowDelegate {
         pb.clearContents()
         pb.setString(textView.string, forType: .string)
         status.stringValue = "已复制（\(textView.string.count) 字）—— 直接粘给对方就行"
+    }
+
+    /// 自检正文 + 设置摘要（和 win 的诊断包口径一致）
+    @objc private func copyBundle() {
+        let base = textView.string.isEmpty ? Diagnostics.report(lastItems) : textView.string
+        var text = base
+        if text.contains("【设置】") == false {
+            text += "\n【设置】（只列行为相关项，不含最近文件路径）\n"
+            for l in Diagnostics.settingsSummary() { text += "  \(l)\n" }
+            text += "\n===== 诊断包结束 =====\n"
+        }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        status.stringValue = "诊断包已复制（\(text.count) 字）—— 自检结果 + 设置，一次给全"
     }
 
     @objc private func saveAs() {

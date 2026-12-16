@@ -238,7 +238,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if CommandLine.arguments.contains("--test-selfcheck") {
             let items = Diagnostics.run()
-            print(Diagnostics.report(items))
+            print(Diagnostics.bundle(items))
             print("—— 结构化摘要 ——")
             for it in items {
                 print("\(it.title)|ok=\(it.ok.map { $0 ? "1" : "0" } ?? "-")|fix=\(it.fix?.title ?? "无")")

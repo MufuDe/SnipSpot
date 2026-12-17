@@ -15,6 +15,9 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     private var minimapTimer: Timer?
     /// 贴图被整体隐藏/换组时，缩略图也得跟着藏
     var minimapAllowed = true
+    /// 一层撤销：上一次编辑之前的画面。⌘Z 在两次之间来回切，不做多层历史。
+    private var undoImage: NSImage?
+    var canUndoEdit: Bool { undoImage != nil }
 
     /// 这张图对应截屏历史里的哪个文件（用来记住位置/阴影，点「最近捕获」时原样贴回）
     var historyKey: String? {
@@ -123,8 +126,10 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         minimap?.orderFront(nil)
     }
 
-    /// 重新编辑后替换内容：保持左上角不动，尺寸跟着新画面走
-    func setImage(_ img: NSImage) {
+    /// 重新编辑后替换内容：保持左上角不动，尺寸跟着新画面走。
+    /// remember=true 时把替换前的画面存进一层撤销槽（撤销自己调用时传 false，避免自己覆盖自己）。
+    func setImage(_ img: NSImage, remember: Bool = true) {
+        if remember { undoImage = image }
         image = img
         (contentView as? PinView)?.image = img
         contentView?.needsDisplay = true
@@ -137,6 +142,22 @@ final class PinWindow: NSWindow, NSWindowDelegate {
             contentView?.frame = NSRect(origin: .zero, size: size)
         }
         updateMinimap()
+    }
+
+    /// ⌘Z：在「这次编辑」和「上一次画面」之间来回切。
+    /// 只留一层是有意的——贴图是看东西用的，不是绘图软件，堆历史反而难找。
+    @discardableResult
+    func undoEdit() -> Bool {
+        guard let prev = undoImage else {
+            Toast.show("这张贴图还没有可撤销的编辑", near: NSPoint(x: frame.midX, y: frame.minY - 30))
+            return false
+        }
+        let current = image
+        setImage(prev, remember: false)
+        undoImage = current
+        Toast.show("已退回上一次编辑 · 再按 ⌘Z 可换回来",
+                   near: NSPoint(x: frame.midX, y: frame.minY - 30))
+        return true
     }
 
     init(image: NSImage, origin: NSPoint, group: Int, screen: NSScreen? = nil) {
@@ -246,6 +267,7 @@ final class PinView: NSView {
         }
         if event.modifierFlags.contains(.command),
            let key = event.charactersIgnoringModifiers?.lowercased() {
+            if key == "z" { (window as? PinWindow)?.undoEdit(); return }
             if key == "c" { copyToPasteboard(); return }
             if key == "s" { saveImage(); return }
         }
@@ -300,6 +322,10 @@ final class PinView: NSView {
         menu.addItem(withTitle: "保存为 PNG…", action: #selector(saveImage), keyEquivalent: "s").target = self
         let editItem = menu.addItem(withTitle: "编辑这张（空格）", action: #selector(editThisPin), keyEquivalent: "")
         editItem.target = self
+        let undoItem = menu.addItem(withTitle: "退回上一次编辑（⌘Z）",
+                                    action: #selector(undoEditAction), keyEquivalent: "z")
+        undoItem.target = self
+        undoItem.isEnabled = pin?.canUndoEdit ?? false
         menu.addItem(.separator())
 
         // 缩放比例：只显示，滚轮就是改它
@@ -331,6 +357,8 @@ final class PinView: NSView {
         menu.addItem(withTitle: "关闭全部贴图", action: #selector(closeAllPins), keyEquivalent: "").target = self
         return menu
     }
+
+    @objc func undoEditAction() { (window as? PinWindow)?.undoEdit() }
 
     @objc func editThisPin() {
         guard let pin = window as? PinWindow else { return }

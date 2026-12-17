@@ -161,6 +161,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-pinundo") {
+            // 1.11.7 自检：贴图编辑回写 + 一层撤销，重点看「左上角不动」和尺寸跟图走
+            func mk(_ w: CGFloat, _ h: CGFloat, _ hex: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: w, height: h))
+                im.lockFocus()
+                hex.setFill()
+                NSRect(x: 0, y: 0, width: w, height: h).fill()
+                im.unlockFocus()
+                return im
+            }
+            let a = mk(300, 200, .systemBlue)
+            let b = mk(420, 260, .systemGreen)   // 尺寸故意和 a 不同
+            let origin = NSPoint(x: 400, y: 500)
+            let pin = PinManager.pin(image: a, at: origin, screen: NSScreen.main!)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                let f0 = pin.frame
+                print("A 初始：origin=\(Int(f0.minX)),\(Int(f0.minY)) size=\(Int(f0.width))×\(Int(f0.height))")
+                pin.setImage(b)
+                let f1 = pin.frame
+                print("B 回写后：origin=\(Int(f1.minX)),\(Int(f1.minY)) size=\(Int(f1.width))×\(Int(f1.height))"
+                      + " · 左上角固定=\(f1.minX == f0.minX && f1.maxY == f0.maxY)"
+                      + " · 尺寸跟随=\(f1.width == 420 && f1.height == 260)")
+                print("A 可撤销=\(pin.canUndoEdit)")
+                pin.undoEdit()
+                let f2 = pin.frame
+                print("C 撤销后：origin=\(Int(f2.minX)),\(Int(f2.minY)) size=\(Int(f2.width))×\(Int(f2.height))"
+                      + " · 回到蓝色原图=\(f2.width == 300 && f2.height == 200 && f2.maxY == f0.maxY)")
+                pin.undoEdit()   // 再按一次应该换回 B
+                let f3 = pin.frame
+                print("D 再撤销（换回）：size=\(Int(f3.width))×\(Int(f3.height)) · 是绿色那张=\(f3.width == 420)")
+                for w in PinWindow.all { w.close() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { NSApp.terminate(nil) }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-pingroups") {
             // 1.11.4 自检：贴图组子菜单的张数 / 勾选 / 置灰，以及「移到另一组」
             let mk = { (label: String) -> NSImage in

@@ -8,6 +8,8 @@ struct PinRecord: Codable {
     /// 显示宽高（point）。老存档没有这两个字段，解出来是 nil，按原尺寸贴回。
     var w: Double?
     var h: Double?
+    /// 这张图在贴图上被标注过（菜单里标出来，也用来判断要不要备份原图）
+    var edited: Bool?
 }
 
 /// 贴图现场的记忆：按截屏历史里的文件名存档，点「最近捕获」时用来原样贴回去
@@ -43,10 +45,11 @@ enum PinRecords {
 
     static func get(_ key: String) -> PinRecord? { all()[key] }
 
-    static func save(_ key: String, origin: NSPoint, shadow: Bool, size: NSSize) {
+    static func save(_ key: String, origin: NSPoint, shadow: Bool, size: NSSize, edited: Bool) {
         var map = all()
         map[key] = PinRecord(x: Double(origin.x), y: Double(origin.y), shadow: shadow,
-                             w: Double(size.width), h: Double(size.height))
+                             w: Double(size.width), h: Double(size.height),
+                             edited: edited ? true : nil)
         flush(map)
     }
 

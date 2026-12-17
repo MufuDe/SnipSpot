@@ -49,6 +49,15 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "pinMinimap") }
     }
 
+    /// OCR 结果是否保留原来的换行（默认保留）。关掉就按行尾标点合并成段落
+    static var ocrKeepLineBreaks: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: "ocrKeepLineBreaks") == nil { return true }
+            return UserDefaults.standard.bool(forKey: "ocrKeepLineBreaks")
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "ocrKeepLineBreaks") }
+    }
+
     /// 菜单栏里被用户关掉的项（有快捷键的项永远显示，不参与这个集合）
     static var hiddenMenuItems: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: "hiddenMenuItems") ?? []) }

@@ -139,7 +139,8 @@ final class CaptureController {
                 }
                 let pb = NSPasteboard.general
                 pb.clearContents()
-                pb.setString(r.text.isEmpty ? (r.codes.first ?? "") : r.text, forType: .string)
+                let auto = r.text.isEmpty ? (r.codes.first ?? "") : r.textWithPreferredBreaks
+                pb.setString(auto, forType: .string)
                 OCRResultPanel.show(r)
             }
         }

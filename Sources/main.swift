@@ -1370,6 +1370,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-ocrjoin") {
+            let samples: [(String, [String])] = [
+                ("中文整段", ["这是第一行文字，", "接着是第二行文字。", "第三行也是中文"]),
+                ("英文整段", ["Hello world", "this is a test", "of joining lines"]),
+                ("中英混排", ["SnipSpot 是一个", "macOS 上的截图工具"]),
+                ("空行分段", ["第一段第一行", "第一段第二行", "", "第二段第一行"]),
+                ("单行", ["只有一行"])
+            ]
+            for (name, lines) in samples {
+                print("== \(name) ==")
+                print("保留换行：\(OCRText.join(lines, keepLineBreaks: true).replacingOccurrences(of: "\n", with: "⏎"))")
+                print("合并成段：\(OCRText.join(lines, keepLineBreaks: false).replacingOccurrences(of: "\n", with: "⏎"))")
+            }
+            fflush(stdout); exit(0)
+        }
         if CommandLine.arguments.contains("--test-quadpreset") {
             CaptureController.shared.start(mode: .perspective, ignoringDelay: true)
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {

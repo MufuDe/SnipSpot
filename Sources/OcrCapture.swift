@@ -8,12 +8,56 @@ struct OCRResult {
     var codeKinds: [String] = []
 
     var text: String { lines.joined(separator: "\n") }
+    /// 按偏好输出：保留换行，或把同一段里的行接成一行
+    var textWithPreferredBreaks: String {
+        OCRText.join(lines, keepLineBreaks: Settings.ocrKeepLineBreaks)
+    }
     var isEmpty: Bool { lines.isEmpty && codes.isEmpty }
     var summary: String {
         var parts: [String] = []
         if !lines.isEmpty { parts.append("\(lines.count) 行文字") }
         if !codes.isEmpty { parts.append("\(codes.count) 个二维码 / 条码") }
         return parts.isEmpty ? "什么都没有识别到" : parts.joined(separator: " · ")
+    }
+}
+
+/// 文本拼装：OCR 出来是「一行一条」，粘到别处常常希望是整段
+enum OCRText {
+    /// 西文字母 / 数字（决定要不要补空格）
+    @inline(__always) private static func isLatinAlnum(_ ch: Character) -> Bool {
+        ch.isASCII && (ch.isLetter || ch.isNumber)
+    }
+
+    /// 宽字符（中日韩），用来判断是不是中英交界
+    @inline(__always) private static func isWide(_ ch: Character) -> Bool {
+        ch.unicodeScalars.contains { $0.value > 0x2E80 }
+    }
+
+    /// keep = true 原样按行；false 时把连着的行接起来：
+    /// 中文与中文直接拼、两侧都是 ASCII 时补一个空格、空行留作段落分隔
+    static func join(_ lines: [String], keepLineBreaks: Bool) -> String {
+        if keepLineBreaks { return lines.joined(separator: "\n") }
+
+        var out = ""
+        for raw in lines {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            if line.isEmpty {
+                if !out.isEmpty, !out.hasSuffix("\n") { out += "\n" }
+                continue
+            }
+            if out.isEmpty || out.hasSuffix("\n") {
+                out += line
+                continue
+            }
+            if let a = out.last, let b = line.first {
+                let aLatin = isLatinAlnum(a), bLatin = isLatinAlnum(b)
+                // 西文接西文要空格；中英交界也补一个（「是一个 macOS」），中文接中文直接拼
+                if (aLatin && bLatin) || (aLatin && isWide(b)) || (isWide(a) && bLatin) { out += " " }
+            }
+            out += line
+        }
+        while out.contains("\n\n\n") { out = out.replacingOccurrences(of: "\n\n\n", with: "\n\n") }
+        return out
     }
 }
 
@@ -81,6 +125,7 @@ enum OCRService {
 final class OCRResultPanel: NSPanel {
     private static var current: OCRResultPanel?
     private let textView = NSTextView()
+    private let keepBox = NSButton(checkboxWithTitle: "保留换行", target: nil, action: nil)
     private var result = OCRResult()
 
     static var isShowing: Bool { current?.isVisible ?? false }
@@ -131,9 +176,18 @@ final class OCRResultPanel: NSPanel {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.textContainer?.widthTracksTextView = true
-        textView.string = bodyText(result)
+        textView.string = bodyText(result, keepBreaks: Settings.ocrKeepLineBreaks)
         scroll.documentView = textView
         content.addSubview(scroll)
+
+        keepBox.state = Settings.ocrKeepLineBreaks ? .on : .off
+        keepBox.font = .systemFont(ofSize: 12)
+        keepBox.target = self
+        keepBox.action = #selector(toggleBreaks)
+        keepBox.toolTip = "按 OCR 原来的行断开；不勾就按行接成段落"
+        keepBox.frame = NSRect(x: 14, y: 18, width: 108, height: 20)
+        keepBox.autoresizingMask = [.maxYMargin]
+        content.addSubview(keepBox)
 
         let copyButton = NSButton(title: "复制", target: self, action: #selector(copyAll))
         copyButton.bezelStyle = .rounded
@@ -152,9 +206,16 @@ final class OCRResultPanel: NSPanel {
         center()
     }
 
-    private func bodyText(_ r: OCRResult) -> String {
+    /// 勾选框换了就只重排文字，不重新识别
+    @objc private func toggleBreaks() {
+        let keep = keepBox.state == .on
+        Settings.ocrKeepLineBreaks = keep
+        textView.string = bodyText(result, keepBreaks: keep)
+    }
+
+    private func bodyText(_ r: OCRResult, keepBreaks: Bool) -> String {
         var parts: [String] = []
-        if !r.lines.isEmpty { parts.append(r.text) }
+        if !r.lines.isEmpty { parts.append(OCRText.join(r.lines, keepLineBreaks: keepBreaks)) }
         if !r.codes.isEmpty {
             for (i, code) in r.codes.enumerated() {
                 let kind = i < r.codeKinds.count ? r.codeKinds[i] : "条码"

@@ -2930,14 +2930,25 @@ extension OverlayView {
             let s = "\(i + 1)" as NSString
             let ts = s.size(withAttributes: attrs)
             s.draw(at: NSPoint(x: q.x - ts.width / 2, y: q.y - ts.height / 2), withAttributes: attrs)
-            // 角点名字
+            // 角点名字：白字压在浅色截图上看不见，先垫一层半透明黑影再画白字
+            let nameFont = NSFont.systemFont(ofSize: 10, weight: .medium)
             let nameAttrs: [NSAttributedString.Key: Any] = [
-                .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-                .foregroundColor: NSColor.white.withAlphaComponent(0.9)
+                .font: nameFont,
+                .foregroundColor: NSColor.white.withAlphaComponent(0.95)
+            ]
+            let nameShadow: [NSAttributedString.Key: Any] = [
+                .font: nameFont,
+                .foregroundColor: NSColor.black.withAlphaComponent(0.65)
             ]
             let label = Perspective.Corner.allCases[i].label as NSString
             let ls = label.size(withAttributes: nameAttrs)
-            label.draw(at: NSPoint(x: q.x + r + 4, y: q.y - ls.height / 2), withAttributes: nameAttrs)
+            let lp = NSPoint(x: q.x + r + 4, y: q.y - ls.height / 2)
+            // 四向 1px 黑边（比单向右下位移更像描边），浅底深底都读得出
+            for d in [NSPoint(x: 1, y: 0), NSPoint(x: -1, y: 0),
+                      NSPoint(x: 0, y: 1), NSPoint(x: 0, y: -1)] {
+                label.draw(at: NSPoint(x: lp.x + d.x, y: lp.y + d.y), withAttributes: nameShadow)
+            }
+            label.draw(at: lp, withAttributes: nameAttrs)
         }
 
         drawQuadBar()

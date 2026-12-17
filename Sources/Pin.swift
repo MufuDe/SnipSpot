@@ -17,6 +17,8 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     var minimapAllowed = true
     /// 一层撤销：上一次编辑之前的画面。⌘Z 在两次之间来回切，不做多层历史。
     private var undoImage: NSImage?
+    /// 这张图在贴图上被标注过（菜单里标「已标注」，也决定第一次标注时备份原图）
+    var hasEdits = false
     var canUndoEdit: Bool { undoImage != nil }
 
     /// 这张图对应截屏历史里的哪个文件（用来记住位置/阴影，点「最近捕获」时原样贴回）
@@ -158,6 +160,8 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     /// reason 只影响日志措辞：编辑回写 / 撤销编辑，方便在 events.log 里分清这两条路径
     func setImage(_ img: NSImage, remember: Bool = true, reason: String = "编辑回写") {
         let before = NSPoint(x: frame.minX, y: frame.maxY)
+        // 第一次在这张图上动笔：先把没改过的文件留一份，之后想找回原图才有得找
+        if !hasEdits, let key = historyKey { History.backupOriginal(key: key) }
         if remember { undoImage = image }
         image = img
         (contentView as? PinView)?.image = img
@@ -174,6 +178,7 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         logGeometry(reason, label: "左上角", before: before,
                     after: NSPoint(x: frame.minX, y: frame.maxY))
         // 标完就把画面写回这条历史：不然关掉之后「最近捕获」贴回来的是没标注的原图
+        hasEdits = true
         if let key = historyKey, History.replace(img, at: key) {
             saveState()
             Log.write("贴图回写历史 · \(key) · \(reason)")
@@ -243,7 +248,8 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     /// 把「贴在哪、多大、带不带阴影」记到这张图对应的历史记录上
     func saveState() {
         guard let key = historyKey else { return }
-        PinRecords.save(key, origin: frame.origin, shadow: showsShadow, size: frame.size)
+        PinRecords.save(key, origin: frame.origin, shadow: showsShadow, size: frame.size,
+                        edited: hasEdits)
     }
 
     /// 菜单栏总开关：改默认值，并把屏幕上的贴图一起改过来
@@ -605,6 +611,7 @@ enum PinManager {
         let w = PinWindow(image: img, origin: origin, group: currentGroup, screen: screen,
                           displaySize: displaySize)
         w.historyKey = key
+        w.hasEdits = rec?.edited ?? false
         w.showsShadow = rec?.shadow ?? Settings.pinShadow
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(w.contentView)

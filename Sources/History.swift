@@ -33,6 +33,32 @@ enum History {
         return url
     }
 
+    /// 贴图被标注前的原图备份目录：不进截屏历史列表，也不参与裁剪，只用来「还想看原图」时找回
+    static var originalsDirectory: URL {
+        let dir = directory.appendingPathComponent("原始", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    /// 第一次在这张图上标注时，把还没被改过的文件留一份；已经有备份就不重复拷
+    @discardableResult
+    static func backupOriginal(key: String) -> Bool {
+        guard !key.isEmpty else { return false }
+        let fm = FileManager.default
+        let src = directory.appendingPathComponent(key)
+        let dst = originalsDirectory.appendingPathComponent(key)
+        guard fm.fileExists(atPath: src.path) else { return false }
+        if fm.fileExists(atPath: dst.path) { return true }
+        do {
+            try fm.copyItem(at: src, to: dst)
+            Log.write("原图已备份 · \(key)")
+            return true
+        } catch {
+            Log.write("原图备份失败 · \(key)：\(error.localizedDescription)")
+            return false
+        }
+    }
+
     /// 把改过的画面写回原来那个历史文件（贴图上标完再关掉，「最近捕获」贴回来要带标注）
     @discardableResult
     static func replace(_ image: NSImage, at key: String) -> Bool {
@@ -87,7 +113,23 @@ enum History {
         let fm = FileManager.default
         let list = files()
         for url in list { try? fm.removeItem(at: url) }
+        // 原图备份跟着一起清，不然「清空历史」之后还占着几百 MB
+        let backups = (try? fm.contentsOfDirectory(at: originalsDirectory,
+                                                  includingPropertiesForKeys: nil)) ?? []
+        for url in backups { try? fm.removeItem(at: url) }
         return list.count
+    }
+
+    /// 清掉没有对应历史文件的原图备份（历史被裁剪或用户删过图）
+    static func pruneOriginals(existing: Set<String>) {
+        let fm = FileManager.default
+        let backups = (try? fm.contentsOfDirectory(at: originalsDirectory,
+                                                  includingPropertiesForKeys: nil)) ?? []
+        var removed = 0
+        for url in backups where !existing.contains(url.lastPathComponent) {
+            if (try? fm.removeItem(at: url)) != nil { removed += 1 }
+        }
+        if removed > 0 { Log.write("原图备份已清理 \(removed) 份（对应历史已不在）") }
     }
 
     /// 新→旧排序，先按张数裁，再按总容量从最旧的开始删
@@ -109,6 +151,8 @@ enum History {
             let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
             if (try? fm.removeItem(at: url)) != nil { total -= size }
         }
-        PinRecords.prune(existing: Set(files().map { $0.lastPathComponent }))
+        let alive = Set(files().map { $0.lastPathComponent })
+        PinRecords.prune(existing: alive)
+        pruneOriginals(existing: alive)
     }
 }

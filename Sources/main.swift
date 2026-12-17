@@ -1483,6 +1483,47 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-recentmark") {
+            // 1.11.21 自检：标注过的图在「最近捕获」里带 ✎ 记号，没标注的不带
+            let img = NSImage(size: NSSize(width: 200, height: 140))
+            img.lockFocus(); NSColor.systemTeal.setFill()
+            NSRect(x: 0, y: 0, width: 200, height: 140).fill(); img.unlockFocus()
+            guard let url = History.add(img) else { print("历史写入失败"); NSApp.terminate(nil); return }
+            let key = url.lastPathComponent
+            PinManager.pin(image: img, at: NSPoint(x: 500, y: 600), screen: NSScreen.main!, history: url)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                guard let pin = PinWindow.all.last else { print("没贴出来"); NSApp.terminate(nil); return }
+                pin.close()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self.refreshRecentMenu()
+                    let before = self.recentMenu.items.first?.title ?? "无"
+                    print("标注前首条：\(before)")
+                    _ = PinManager.pinRecent(url)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                        guard let pin2 = PinWindow.all.last else { print("重贴失败"); NSApp.terminate(nil); return }
+                        let red = NSImage(size: NSSize(width: 200, height: 140))
+                        red.lockFocus(); NSColor.systemRed.setFill()
+                        NSRect(x: 0, y: 0, width: 200, height: 140).fill(); red.unlockFocus()
+                        pin2.setImage(red, reason: "自检标注")
+                        pin2.close()
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                            self.refreshRecentMenu()
+                            print("标注后首条：\(self.recentMenu.items.first?.title ?? "无")")
+                            print("记录 edited=\(String(describing: PinRecords.get(key)?.edited))")
+                            for w in PinWindow.all { w.close() }
+                            try? FileManager.default.removeItem(at: url)
+                            try? FileManager.default.removeItem(
+                                at: History.originalsDirectory.appendingPathComponent(key))
+                            PinRecords.remove(key)
+                            print("结束")
+                            fflush(stdout)
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-savedir") {
             // 1.11.20 自检：保存目录记忆的三种情形
             let fallback = URL(fileURLWithPath: "/tmp")
@@ -1541,6 +1582,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     let after = History.directory.appendingPathComponent(key)
                     print("编辑后历史中心像素：\(sample(after))")
+                    let backup = History.originalsDirectory.appendingPathComponent(key)
+                    print("原图备份中心像素：\(sample(backup))（应为灰色）")
                     pin.close()
                     DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                         _ = PinManager.pinRecent(url)
@@ -1552,6 +1595,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                             DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
                                 for w in PinWindow.all { w.close() }
                                 try? FileManager.default.removeItem(at: url)
+                                try? FileManager.default.removeItem(
+                                    at: History.originalsDirectory.appendingPathComponent(key))
                                 PinRecords.remove(key)
                                 print("结束")
                                 NSApp.terminate(nil)
@@ -2236,7 +2281,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     .contentModificationDate ?? Date()
                 let info = CaptureThumbnail.load(url: url)
                 let sizeText = info.map { "\($0.width) × \($0.height)" } ?? "图片"
-                let text = "\(sizeText)   \(fmt.string(from: date))"
+                // 标注过的在标题前加个记号：缩略图是缩小的，改没改过一眼看不出来
+                let marked = PinRecords.get(url.lastPathComponent)?.edited == true
+                let text = "\(marked ? "✎ " : "")\(sizeText)   \(fmt.string(from: date))"
                 let item = NSMenuItem(title: text, action: #selector(openRecent(_:)), keyEquivalent: "")
                 item.target = self
                 item.representedObject = url

@@ -167,6 +167,7 @@ final class OCRResultPanel: NSPanel {
     private static var current: OCRResultPanel?
     private let textView = NSTextView()
     private let keepBox = NSButton(checkboxWithTitle: "保留换行", target: nil, action: nil)
+    private let autoCopyBox = NSButton(checkboxWithTitle: "自动复制", target: nil, action: nil)
     private var result = OCRResult()
 
     static var isShowing: Bool { current?.isVisible ?? false }
@@ -177,6 +178,8 @@ final class OCRResultPanel: NSPanel {
         current = panel
         panel.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
+        // 自动复制放在面板这一侧，勾掉之后当场就不再覆盖剪贴板
+        if Settings.ocrAutoCopy { panel.copyToPasteboard(quiet: true) }
     }
 
     init(result: OCRResult) {
@@ -230,6 +233,15 @@ final class OCRResultPanel: NSPanel {
         keepBox.autoresizingMask = [.maxYMargin]
         content.addSubview(keepBox)
 
+        autoCopyBox.state = Settings.ocrAutoCopy ? .on : .off
+        autoCopyBox.font = .systemFont(ofSize: 12)
+        autoCopyBox.target = self
+        autoCopyBox.action = #selector(toggleAutoCopy)
+        autoCopyBox.toolTip = "识别完直接把文字放进剪贴板"
+        autoCopyBox.frame = NSRect(x: 126, y: 18, width: 104, height: 20)
+        autoCopyBox.autoresizingMask = [.maxYMargin]
+        content.addSubview(autoCopyBox)
+
         let copyButton = NSButton(title: "复制", target: self, action: #selector(copyAll))
         copyButton.bezelStyle = .rounded
         copyButton.keyEquivalent = "\r"
@@ -248,6 +260,20 @@ final class OCRResultPanel: NSPanel {
     }
 
     /// 勾选框换了就只重排文字，不重新识别
+    @objc private func toggleAutoCopy() {
+        Settings.ocrAutoCopy = autoCopyBox.state == .on
+    }
+
+    /// 真正的复制动作：按钮和「自动复制」共用
+    func copyToPasteboard(quiet: Bool) {
+        let text = textView.string
+        guard !text.isEmpty else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(text, forType: .string)
+        if !quiet { Toast.show("已复制识别结果") }
+    }
+
     @objc private func toggleBreaks() {
         let keep = keepBox.state == .on
         Settings.ocrKeepLineBreaks = keep
@@ -269,11 +295,7 @@ final class OCRResultPanel: NSPanel {
     }
 
     @objc private func copyAll() {
-        let text = textView.string
-        let pb = NSPasteboard.general
-        pb.clearContents()
-        pb.setString(text, forType: .string)
-        Toast.show("已复制识别结果")
+        copyToPasteboard(quiet: false)
     }
 
     @objc private func closePanel() {

@@ -137,10 +137,6 @@ final class CaptureController {
                     Toast.show("这块里没识别到文字或二维码")
                     return
                 }
-                let pb = NSPasteboard.general
-                pb.clearContents()
-                let auto = r.text.isEmpty ? (r.codes.first ?? "") : r.textWithPreferredBreaks
-                pb.setString(auto, forType: .string)
                 OCRResultPanel.show(r)
             }
         }

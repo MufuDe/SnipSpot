@@ -58,6 +58,15 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "ocrKeepLineBreaks") }
     }
 
+    /// OCR 识别完是否自动写进剪贴板（默认开）
+    static var ocrAutoCopy: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: "ocrAutoCopy") == nil { return true }
+            return UserDefaults.standard.bool(forKey: "ocrAutoCopy")
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "ocrAutoCopy") }
+    }
+
     /// 菜单栏里被用户关掉的项（有快捷键的项永远显示，不参与这个集合）
     static var hiddenMenuItems: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: "hiddenMenuItems") ?? []) }

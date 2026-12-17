@@ -226,6 +226,9 @@ final class SettingsWindowController: NSWindowController {
         content.addArrangedSubview(check("保存对话框记住上次的位置（关掉则每次从默认目录开始）",
                                         on: Settings.rememberSaveDir, tag: 0,
                                         action: #selector(toggleRememberSaveDir)))
+        content.addArrangedSubview(check("原图备份永久保留（不跟历史裁剪一起清）", on: Settings.keepOriginals,
+                                        tag: 0, action: #selector(toggleKeepOriginals)))
+        content.addArrangedSubview(note("标注前的原图存在 history/原始/，默认跟历史条数一起裁剪"))
 
         let countRow = NSStackView()
         countRow.orientation = .horizontal
@@ -252,6 +255,12 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func toggleHints() {
         Settings.hintsEnabled.toggle()
+        notify()
+        selectTab(current)
+    }
+
+    @objc private func toggleKeepOriginals() {
+        Settings.keepOriginals.toggle()
         notify()
         selectTab(current)
     }

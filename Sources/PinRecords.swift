@@ -61,6 +61,15 @@ enum PinRecords {
         if map.count != before { flush(map) }
     }
 
+    /// 用原图覆盖回这条历史之后，标注已经没了，把 ✎ 标记清掉
+    static func markUnedited(_ key: String) {
+        var map = all()
+        guard var rec = map[key] else { return }
+        rec.edited = nil
+        map[key] = rec
+        flush(map)
+    }
+
     static func remove(_ key: String) {
         var map = all()
         guard map.removeValue(forKey: key) != nil else { return }

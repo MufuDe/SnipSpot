@@ -196,6 +196,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-editortip") {
+            // 1.11.11 自检：截图编辑器里「空格收起」的两条语义
+            // 没标注 → 不冻结，拖动等于重新框选；画过 → 冻结底图，标注留着，展开也不换回来
+            CaptureController.shared.start(mode: .normal)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 2.2) {
+                guard let v = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first else {
+                    print("没拿到 OverlayView")
+                    NSApp.terminate(nil)
+                    return
+                }
+                v.debugSelect(NSRect(x: 300, y: 260, width: 520, height: 380))
+                print("A 未画标注：\(v.collapseMessage())")
+                v.debugPressSpace()
+                print("A 空格收起：toolbarHidden=\(v.debugToolbarHidden)"
+                      + " · 底图冻结=\(v.debugFrozen)（无标注应为 false，拖动仍是实时框选）")
+                v.debugPressSpace()
+                print("B 再按空格展开：toolbarHidden=\(v.debugToolbarHidden)")
+
+                v.debugAnnotate()
+                print("C 画了 \(v.debugAnnCount) 笔：\(v.collapseMessage())")
+                v.debugPressSpace()
+                print("C 空格收起：toolbarHidden=\(v.debugToolbarHidden)"
+                      + " · 底图冻结=\(v.debugFrozen)（应为 true）"
+                      + " · 标注 \(v.debugAnnCount) 笔")
+                v.debugPressSpace()
+                print("D 再展开：toolbarHidden=\(v.debugToolbarHidden)"
+                      + " · 底图仍冻结=\(v.debugFrozen)（展开不该换回屏幕新内容）"
+                      + " · 标注仍 \(v.debugAnnCount) 笔")
+                fflush(stdout)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    CaptureController.shared.cancel()
+                    NSApp.terminate(nil)
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-pincursor") {
             // 1.11.10 自检：把光标挪到贴图中央，外部用 `screencapture -C`（带光标）截图核对
             // 是不是「张开的手」。屏幕坐标原点和 NSScreen.frame 一致（左上为 0,0）。

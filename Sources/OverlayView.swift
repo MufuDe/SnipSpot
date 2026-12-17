@@ -902,7 +902,11 @@ final class OverlayView: NSView {
             case "c": commitCopy(); return true
             case "s": commitSave(); return true
             case "t", "p": commitPin(); return true
-            case "z": if !toolbarHidden { undo() }; return true
+            case "z":
+                // 工具栏收着也要能撤销，不然按了没反应像坏了；顺手展开，让撤销结果看得见
+                if toolbarHidden { toggleToolbarHidden() }
+                undo()
+                return true
             default: break
             }
         }
@@ -992,18 +996,38 @@ final class OverlayView: NSView {
     /// 之后不管收起还是展开操作栏、怎么拖框，底图都锁死在这张图上，不会换成屏幕新内容；
     /// 没标注时为空——那时拖动就是重新框选，底下内容照常跟着换。
     private var frozen: NSImage?
-    /// 空格：收起 / 展开操作栏。收起时把当前选区内容冻结成一张图
+    /// 空格：收起 / 展开操作栏。收起时把当前选区内容冻结成一张图。
+    ///
+    /// 两条语义要分清（这也是最容易搞混的地方）：
+    /// - 画过标注：底图立刻冻结，之后收起工具栏、拖动选框都只挪框、不换屏内容，标注跟着框走。
+    /// - 从没画过：不冻结，收起工具栏后的拖动等于重新框选，底下画面实时跟着变。
     private func toggleToolbarHidden() {
         if textField != nil { finishTextInput(commit: true) }
         drafting = nil
-        if toolbarHidden {
+        let willHide = !toolbarHidden
+        if willHide {
+            if frozen == nil && !annotations.isEmpty {
+                lockFrozenContent()      // 第一次画了标注才需要锁底图
+            }
+        } else {
             layoutToolbar()          // 展开：底图照旧锁着，不因为展开就换回屏幕内容
-        } else if frozen == nil && !annotations.isEmpty {
-            lockFrozenContent()      // 第一次画了标注才需要锁底图
         }
         toolbarHidden.toggle()
         optionsBar?.isHidden = toolbarHidden
         needsDisplay = true
+
+        // 收起时给一句反馈：用户按空格就是想「先看看图」，得知道标注没丢、底图已经定住。
+        if willHide {
+            Toast.show(collapseMessage(), near: NSPoint(x: selRect.midX, y: selRect.minY - 26))
+        }
+    }
+
+    /// 空格收起操作栏时那句话。抽出来是为了能自检、也方便以后改文案只改一处。
+    func collapseMessage() -> String {
+        if annotations.isEmpty {
+            return "已收起操作栏 · 拖动可重新框选"
+        }
+        return "已保留 \(annotations.count) 笔标注 · 底图已定住 · 空格继续编辑"
     }
 
     /// 把一条标注整体平移

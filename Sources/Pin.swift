@@ -251,11 +251,63 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         updateMinimap()
         // 缩放角标正显示着的时候窗口被拖走，角标要跟着贴在上沿，不能留在原地
         ZoomBadge.follow(frame)
+
+        // 拖到所有屏幕之外就拽回来（和 Windows 端 KeepOnScreen 同一口径）。
+        // 拖动过程中系统正拿着这次拖动，抢 frame 会打架，所以等松手再纠正。
+        guard !keepFixing else { return }
+        if NSEvent.pressedMouseButtons == 0 {
+            keepTimer?.invalidate(); keepTimer = nil
+            keepOnScreenIfNeeded()
+        } else {
+            keepTimer?.invalidate()
+            keepTimer = Timer.scheduledTimer(withTimeInterval: 0.35, repeats: false) { [weak self] _ in
+                self?.keepTimer = nil
+                self?.keepOnScreenIfNeeded()
+            }
+            RunLoop.main.add(keepTimer!, forMode: .common)
+        }
+    }
+
+    private var keepTimer: Timer?
+    private var keepFixing = false
+
+    /// 整张贴图被拖到所有屏幕之外时，拽回离它最近的那块屏，留 40pt 可见。
+    /// 只在真的需要纠正时写一行日志——正常拖动不记，否则滚轮拖两下日志就爆了。
+    func keepOnScreenIfNeeded() {
+        let f = frame
+        let screens = NSScreen.screens
+        guard !screens.isEmpty else { return }
+        if screens.contains(where: { $0.visibleFrame.intersects(f) }) { return }
+
+        var best = screens[0]
+        var bestD = CGFloat.greatestFiniteMagnitude
+        for s in screens {
+            let vf = s.visibleFrame
+            let dx = max(0, max(vf.minX - f.maxX, f.minX - vf.maxX))
+            let dy = max(0, max(vf.minY - f.maxY, f.minY - vf.maxY))
+            let d = dx * dx + dy * dy
+            if d < bestD { bestD = d; best = s }
+        }
+        let vf = best.visibleFrame
+        let keep: CGFloat = 40
+        // 和 Windows 一致：只把一头拉回可见区，其余保持贴着边缘的姿态
+        let x = max(vf.minX - f.width + keep, min(vf.maxX - keep, f.minX))
+        let y = max(vf.minY - f.height + keep, min(vf.maxY - keep, f.minY))
+        guard x != f.minX || y != f.minY else { return }
+
+        keepFixing = true
+        setFrame(NSRect(x: x, y: y, width: f.width, height: f.height), display: true)
+        keepFixing = false
+        updateMinimap()
+        Log.write("贴图被拽回屏内 · 从 \(Int(f.minX)),\(Int(f.minY)) 到 \(Int(x)),\(Int(y))"
+                  + " · 屏 \(best.localizedName)")
     }
 
     func windowWillClose(_ notification: Notification) {
         minimapTimer?.invalidate()
         minimapTimer = nil
+        keepTimer?.invalidate()
+        keepTimer = nil
         saveState()
         minimap?.orderOut(nil)
         minimap = nil

@@ -1483,6 +1483,59 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-pinoriginal") {
+            // 1.11.22 自检：右键「贴回原图」贴出来的应是没标注的画面，且落成一条新历史
+            func sample(_ im: NSImage?) -> String {
+                guard let im,
+                      let cg = im.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                      let c = NSBitmapImageRep(cgImage: cg).colorAt(x: 60, y: 40) else { return "读取失败" }
+                return String(format: "r=%.2f g=%.2f b=%.2f", c.redComponent, c.greenComponent, c.blueComponent)
+            }
+            let img = NSImage(size: NSSize(width: 200, height: 140))
+            img.lockFocus(); NSColor.systemTeal.setFill()
+            NSRect(x: 0, y: 0, width: 200, height: 140).fill(); img.unlockFocus()
+            guard let url = History.add(img) else { print("历史写入失败"); NSApp.terminate(nil); return }
+            let key = url.lastPathComponent
+            let historyBefore = History.count()
+            PinManager.pin(image: img, at: NSPoint(x: 460, y: 560), screen: NSScreen.main!, history: url)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                guard let pin = PinWindow.all.last else { print("没贴出来"); NSApp.terminate(nil); return }
+                let red = NSImage(size: NSSize(width: 200, height: 140))
+                red.lockFocus(); NSColor.systemRed.setFill()
+                NSRect(x: 0, y: 0, width: 200, height: 140).fill(); red.unlockFocus()
+                pin.setImage(red, reason: "自检标注")
+                print("标注后当前贴图像素：\(sample(pin.image))")
+                pin.close()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    let item = NSMenuItem(title: "贴回原图", action: nil, keyEquivalent: "")
+                    item.representedObject = url
+                    self.pinOriginalBackup(item)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        if let p = PinWindow.all.last {
+                            print("贴回原图像素：\(sample(p.image))（应为青绿 teal）")
+                        } else { print("没贴出原图") }
+                        print("历史条数：\(historyBefore) → \(History.count())")
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                            let newest = History.files().first?.lastPathComponent ?? "无"
+                            print("新历史首条=\(newest)（与原来 \(key) 不同即正确）")
+                            for w in PinWindow.all { w.close() }
+                            try? FileManager.default.removeItem(at: url)
+                            try? FileManager.default.removeItem(
+                                at: History.originalsDirectory.appendingPathComponent(key))
+                            if let n = History.files().first, n.lastPathComponent != key {
+                                try? FileManager.default.removeItem(at: n)
+                                PinRecords.remove(n.lastPathComponent)
+                            }
+                            PinRecords.remove(key)
+                            print("结束")
+                            fflush(stdout)
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-recentmark") {
             // 1.11.21 自检：标注过的图在「最近捕获」里带 ✎ 记号，没标注的不带
             let img = NSImage(size: NSSize(width: 200, height: 140))
@@ -2293,11 +2346,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     guard let self, let item else { return }
                     self.openRecent(item)
                 }
+                // 标注过的、且备份还在：右键可以贴回没标注的原图
+                let backup = History.originalsDirectory.appendingPathComponent(url.lastPathComponent)
+                if marked, FileManager.default.fileExists(atPath: backup.path) {
+                    row.onRightClick = { [weak self, weak row] point in
+                        guard let self, let row else { return }
+                        self.showRecentContextMenu(for: url, at: point, in: row)
+                    }
+                }
                 item.view = row
                 recentMenu.addItem(item)
             }
             recentMenu.addItem(.separator())
-            let hint = NSMenuItem(title: "点条目 = 按原位重新贴回", action: nil, keyEquivalent: "")
+            let anyMarked = files.contains { PinRecords.get($0.lastPathComponent)?.edited == true }
+            let hint = NSMenuItem(title: anyMarked ? "点条目 = 按原位重新贴回 · ✎ 条目可右键贴回原图"
+                                                  : "点条目 = 按原位重新贴回",
+                                  action: nil, keyEquivalent: "")
             hint.isEnabled = false
             recentMenu.addItem(hint)
             let folder = NSMenuItem(title: "打开历史文件夹", action: #selector(openHistoryFolder),
@@ -2305,6 +2369,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             folder.target = self
             recentMenu.addItem(folder)
         }
+    }
+
+    /// 「最近捕获」行上的右键菜单：目前只有「贴回原图（未标注）」和「在 Finder 中显示」
+    private func showRecentContextMenu(for url: URL, at point: NSPoint, in view: NSView) {
+        let menu = NSMenu()
+        let pinOriginal = NSMenuItem(title: "贴回原图（未标注）",
+                                     action: #selector(pinOriginalBackup(_:)), keyEquivalent: "")
+        pinOriginal.target = self
+        pinOriginal.representedObject = url
+        menu.addItem(pinOriginal)
+        let reveal = NSMenuItem(title: "在 Finder 中显示", action: #selector(revealRecent(_:)),
+                                keyEquivalent: "")
+        reveal.target = self
+        reveal.representedObject = url
+        menu.addItem(reveal)
+        menu.popUp(positioning: nil, at: point, in: view)
+    }
+
+    @objc private func revealRecent(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        NSWorkspace.shared.activateFileViewerSelecting([url])
+    }
+
+    /// 把标注前的原图贴回屏幕：落成一条新历史，原来那条（标注版）不动
+    @objc private func pinOriginalBackup(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        let backup = History.originalsDirectory.appendingPathComponent(url.lastPathComponent)
+        guard var img = NSImage(contentsOf: backup) else {
+            Toast.show("这张图没有原图备份")
+            return
+        }
+        img = ImageSize.normalized(img)
+        let newURL = History.add(img)
+        let rec = PinRecords.get(url.lastPathComponent)
+        let screen = NSScreen.screens.first { s in
+            guard let rec else { return false }
+            return s.visibleFrame.insetBy(dx: -8, dy: -8).contains(NSPoint(x: rec.x, y: rec.y))
+        } ?? NSScreen.main!
+        let vf = screen.visibleFrame
+        var origin = rec.map { NSPoint(x: $0.x, y: $0.y) }
+            ?? NSPoint(x: vf.midX - img.size.width / 2, y: vf.midY - img.size.height / 2)
+        origin.x = max(vf.minX + 8, min(origin.x, vf.maxX - min(img.size.width, vf.width) - 8))
+        origin.y = max(vf.minY + 8, min(origin.y, vf.maxY - min(img.size.height, vf.height) - 8))
+        PinManager.pin(image: img, at: origin, screen: screen, history: newURL)
+        Log.write("动作：贴回原图 \(url.lastPathComponent)（新历史 \(newURL?.lastPathComponent ?? "无")）")
     }
 
     @objc private func configureRecentCount() {
@@ -2569,6 +2678,8 @@ final class RecentRowView: NSView {
     private var hovered = false
     private var tracking: NSTrackingArea?
     var onClick: (() -> Void)?
+    /// 右键（或 Control + 左键）：弹出「贴回原图」这类附加动作
+    var onRightClick: ((NSPoint) -> Void)?
 
     init(title: String, thumb: NSImage?, ratio: CGFloat?) {
         self.title = title
@@ -2595,9 +2706,18 @@ final class RecentRowView: NSView {
     override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
     override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
 
+    override func rightMouseDown(with event: NSEvent) {
+        guard let act = onRightClick else { return }
+        act(event.locationInWindow)
+    }
+
     override func mouseDown(with event: NSEvent) {
+        // Control + 左键 = 右键，给没有右键习惯的时候也留个口子
+        if event.modifierFlags.contains(.control), let act = onRightClick {
+            act(event.locationInWindow)
+            return
+        }
         // 自绘菜单项不会自动触发 action，这里手动关掉菜单再执行
-        enclosingMenuItem?.menu?.cancelTracking()
         let act = onClick
         DispatchQueue.main.async { act?() }
     }

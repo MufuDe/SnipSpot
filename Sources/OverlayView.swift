@@ -2535,10 +2535,18 @@ extension OverlayView {
          NSPoint(x: r.maxX, y: r.maxY), NSPoint(x: r.minX, y: r.maxY)]
     }
 
+    /// 从窗口矩形取四点时要内让的量（逻辑点）
+    ///
+    /// 窗口边界上通常压着 1px 描边 / 圆角抗锯齿，四点正好落在边界线时，
+    /// 校正出来的图会带一圈边——往里让 1 点就干净了。
+    private static let quadInsetFromWindow: CGFloat = 1
+
     private func defaultQuadPoints() -> [NSPoint] {
         // 先给一个规规矩矩的居中四边形，用户把四个角拖到文档四角就行
         var r = bounds.insetBy(dx: bounds.width * 0.18, dy: bounds.height * 0.16)
-        if let h = hoverRect, h.width > 40, h.height > 40 { r = h }
+        if let h = hoverRect, h.width > 40, h.height > 40 {
+            r = h.insetBy(dx: Self.quadInsetFromWindow, dy: Self.quadInsetFromWindow)
+        }
         return rectPoints(r)
     }
 
@@ -2562,7 +2570,8 @@ extension OverlayView {
     private func quadPresetList() -> [(rect: NSRect, name: String)] {
         var list: [(rect: NSRect, name: String)] = []
         if let h = hoverRect, h.width > 40, h.height > 40 {
-            let r = h.intersection(bounds)
+            let r = h.insetBy(dx: Self.quadInsetFromWindow, dy: Self.quadInsetFromWindow)
+                .intersection(bounds)
             // 悬停区域正好是整个视图时没有信息量，跳过
             if r.width > 40, r.height > 40, !sameRect(r, bounds) { list.append((r, "当前悬停区域")) }
         }

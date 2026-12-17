@@ -1380,6 +1380,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 guard let p = NSApp.windows.compactMap({ $0 as? OCRResultPanel }).first else {
                     print("没找到 OCRResultPanel"); fflush(stdout); exit(1)
                 }
+                print("面板 frame=\(Int(p.frame.minX)),\(Int(p.frame.minY)) \(Int(p.frame.width))x\(Int(p.frame.height))")
                 p.testRetry()
             }
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {

@@ -264,10 +264,15 @@ final class OCRResultPanel: NSPanel {
         closeButton.autoresizingMask = [.minXMargin, .maxYMargin]
         content.addSubview(closeButton)
 
-        center()
+        // 位置和大小按窗口名记住：连着识别几段时，面板别每次都跳回正中挡内容
+        let restored = setFrameUsingName(Self.frameName)
+        setFrameAutosaveName(Self.frameName)
+        if !restored { center() }
     }
 
-    /// 勾选框换了就只重排文字，不重新识别
+    /// 记住 frame 用的名字（UserDefaults 键为 "NSWindow Frame OCRResultPanel"）
+    private static let frameName = "OCRResultPanel"
+
     /// 重新框选：收掉面板，直接回到 OCR 框选状态（不再走延时）
     @objc private func retryRegion() {
         OCRResultPanel.current = nil
@@ -289,6 +294,7 @@ final class OCRResultPanel: NSPanel {
         if !quiet { Toast.show("已复制识别结果") }
     }
 
+    /// 勾选框换了就只重排文字，不重新识别
     @objc private func toggleBreaks() {
         let keep = keepBox.state == .on
         Settings.ocrKeepLineBreaks = keep

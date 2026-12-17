@@ -1,10 +1,13 @@
 import AppKit
 
-/// 一条"贴图现场"：这张图上次被关掉时贴在哪里、带不带阴影
+/// 一条"贴图现场"：这张图上次被关掉时贴在哪里、多大、带不带阴影
 struct PinRecord: Codable {
     var x: Double
     var y: Double
     var shadow: Bool
+    /// 显示宽高（point）。老存档没有这两个字段，解出来是 nil，按原尺寸贴回。
+    var w: Double?
+    var h: Double?
 }
 
 /// 贴图现场的记忆：按截屏历史里的文件名存档，点「最近捕获」时用来原样贴回去
@@ -40,9 +43,10 @@ enum PinRecords {
 
     static func get(_ key: String) -> PinRecord? { all()[key] }
 
-    static func save(_ key: String, origin: NSPoint, shadow: Bool) {
+    static func save(_ key: String, origin: NSPoint, shadow: Bool, size: NSSize) {
         var map = all()
-        map[key] = PinRecord(x: Double(origin.x), y: Double(origin.y), shadow: shadow)
+        map[key] = PinRecord(x: Double(origin.x), y: Double(origin.y), shadow: shadow,
+                             w: Double(size.width), h: Double(size.height))
         flush(map)
     }
 

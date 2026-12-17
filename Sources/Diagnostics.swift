@@ -473,6 +473,10 @@ enum Diagnostics {
         var s = report(items)
         s += "\n【设置】（只列行为相关项，不含最近文件路径）\n"
         for l in settingsSummary() { s += "  \(l)\n" }
+        // 行为日志尾：贴图的几何变化、快捷键通道都在这里，报「图挪了/没反应」时最有用
+        let tail = Log.tail(20)
+        s += "\n【最近行为日志】（events.log 末 20 行）\n"
+        s += tail.isEmpty ? "  （还没有日志）\n" : tail.split(separator: "\n").map { "  \($0)\n" }.joined()
         s += "\n===== 诊断包结束 =====\n"
         return s
     }

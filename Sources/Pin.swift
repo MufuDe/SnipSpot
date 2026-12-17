@@ -78,6 +78,11 @@ final class PinWindow: NSWindow, NSWindowDelegate {
             let shown = newW * ((screen ?? NSScreen.main)?.backingScaleFactor ?? 2)
             ZoomBadge.show(percent: Int((shown / CGFloat(px) * 100).rounded()), anchor: frame)
         }
+
+        // 光标下那块画面应该不动：把同一个相对位置在新框里重算一遍，写进日志对账
+        let afterAnchor = NSPoint(x: newFrame.minX + fx * newW, y: newFrame.maxY - fy * newH)
+        logGeometry("滚轮缩放", label: "光标点",
+                    before: NSPoint(x: anchorX, y: anchorY), after: afterAnchor)
     }
 
     /// 现在显示为原图像素的百分之几（和缩放角标同一口径）
@@ -87,6 +92,28 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         guard pixels > 0 else { return 100 }
         let shown = frame.width * scale
         return Int((shown / CGFloat(pixels) * 100).rounded())
+    }
+
+    /// 原图的真实像素尺寸（retina 图上 image.size 是 point，不是 px）
+    var imagePixels: NSSize {
+        if let rep = image.representations.first {
+            return NSSize(width: rep.pixelsWide, height: rep.pixelsHigh)
+        }
+        let scale = screen?.backingScaleFactor ?? 2
+        return NSSize(width: image.size.width * scale, height: image.size.height * scale)
+    }
+
+    /// 几何变化写一行日志。字段与 Windows 端 `AfterGeometryChange` 对齐，
+    /// 唯一差别是 mac 没有独立的 zoom 值（显示尺寸就是窗口尺寸），所以只有一个「实测 %」。
+    private func logGeometry(_ reason: String, label: String, before: NSPoint, after: NSPoint) {
+        let moved = abs(after.x - before.x) >= 0.5 || abs(after.y - before.y) >= 0.5
+        let px = imagePixels
+        Log.write("贴图几何变化 · \(reason)"
+                 + " · \(label) \(Int(before.x)),\(Int(before.y)) → \(Int(after.x)),\(Int(after.y))"
+                 + "（\(moved ? "被移动" : "不变")）"
+                 + " · 实测 \(displayPercent)%"
+                 + " · 显示 \(Int(frame.width))×\(Int(frame.height))"
+                 + " · 原图 \(Int(px.width))×\(Int(px.height)) px")
     }
 
     var debugMinimapFrame: NSRect? { (minimap?.isVisible ?? false) ? minimap?.frame : nil }
@@ -128,7 +155,9 @@ final class PinWindow: NSWindow, NSWindowDelegate {
 
     /// 重新编辑后替换内容：保持左上角不动，尺寸跟着新画面走。
     /// remember=true 时把替换前的画面存进一层撤销槽（撤销自己调用时传 false，避免自己覆盖自己）。
-    func setImage(_ img: NSImage, remember: Bool = true) {
+    /// reason 只影响日志措辞：编辑回写 / 撤销编辑，方便在 events.log 里分清这两条路径
+    func setImage(_ img: NSImage, remember: Bool = true, reason: String = "编辑回写") {
+        let before = NSPoint(x: frame.minX, y: frame.maxY)
         if remember { undoImage = image }
         image = img
         (contentView as? PinView)?.image = img
@@ -142,6 +171,8 @@ final class PinWindow: NSWindow, NSWindowDelegate {
             contentView?.frame = NSRect(origin: .zero, size: size)
         }
         updateMinimap()
+        logGeometry(reason, label: "左上角", before: before,
+                    after: NSPoint(x: frame.minX, y: frame.maxY))
     }
 
     /// ⌘Z：在「这次编辑」和「上一次画面」之间来回切。
@@ -153,7 +184,7 @@ final class PinWindow: NSWindow, NSWindowDelegate {
             return false
         }
         let current = image
-        setImage(prev, remember: false)
+        setImage(prev, remember: false, reason: "撤销编辑")
         undoImage = current
         Toast.show("已退回上一次编辑 · 再按 ⌘Z 可换回来",
                    near: NSPoint(x: frame.midX, y: frame.minY - 30))
@@ -188,6 +219,10 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         contentView = view
         delegate = self
         PinWindow.all.append(self)
+        Log.write("贴图建立 · 原图 \(Int(imagePixels.width))×\(Int(imagePixels.height)) px"
+                 + " · 显示 \(Int(size.width))×\(Int(size.height))"
+                 + " · 实测 \(displayPercent)%"
+                 + " · 落在 \(Int(origin.x)),\(Int(origin.y))")
     }
 
     override var canBecomeKey: Bool { true }

@@ -2515,9 +2515,11 @@ extension OverlayView {
         mode = .selecting
         startPoint = nil
         selRect = .zero
-        hoverRect = nil
         cancelCountdown()
+        // 注意顺序：defaultQuadPoints() 要用 hoverRect 套住悬停区域，
+        // 所以必须先算四点再清 hoverRect（1.11.12 之前这里是反的，预填从来没生效过）
         quadPoints = quadPreset ?? defaultQuadPoints()
+        hoverRect = nil
         quadActive = 0
         quadOutSize = Perspective.naturalSize(quad: quadPoints, scale: shot.scale)
         recreateQuadFields()
@@ -2528,12 +2530,94 @@ extension OverlayView {
         needsDisplay = true
     }
 
+    private func rectPoints(_ r: NSRect) -> [NSPoint] {
+        [NSPoint(x: r.minX, y: r.minY), NSPoint(x: r.maxX, y: r.minY),
+         NSPoint(x: r.maxX, y: r.maxY), NSPoint(x: r.minX, y: r.maxY)]
+    }
+
     private func defaultQuadPoints() -> [NSPoint] {
         // 先给一个规规矩矩的居中四边形，用户把四个角拖到文档四角就行
         var r = bounds.insetBy(dx: bounds.width * 0.18, dy: bounds.height * 0.16)
         if let h = hoverRect, h.width > 40, h.height > 40 { r = h }
-        return [NSPoint(x: r.minX, y: r.minY), NSPoint(x: r.maxX, y: r.minY),
-                NSPoint(x: r.maxX, y: r.maxY), NSPoint(x: r.minX, y: r.maxY)]
+        return rectPoints(r)
+    }
+
+    // MARK: 候选框（空格循环）
+
+    /// 当前四点的包围盒
+    private func quadPointsBox() -> NSRect {
+        let xs = quadPoints.map { $0.x }, ys = quadPoints.map { $0.y }
+        let l = xs.min() ?? 0, r = xs.max() ?? 0
+        let t = ys.min() ?? 0, b = ys.max() ?? 0
+        return NSRect(x: l, y: t, width: max(1, r - l), height: max(1, b - t))
+    }
+
+    /// 两个矩形是否“看起来是同一个”（坐标换算会带浮点误差，不能用 ==）
+    private func sameRect(_ a: NSRect, _ b: NSRect) -> Bool {
+        abs(a.minX - b.minX) < 0.5 && abs(a.minY - b.minY) < 0.5
+            && abs(a.width - b.width) < 0.5 && abs(a.height - b.height) < 0.5
+    }
+
+    /// 空格循环的三个候选框：当前悬停区域 → 光标所在屏幕 → 居中默认框（与 Windows 0.13.27 同口径）
+    private func quadPresetList() -> [(rect: NSRect, name: String)] {
+        var list: [(rect: NSRect, name: String)] = []
+        if let h = hoverRect, h.width > 40, h.height > 40 {
+            let r = h.intersection(bounds)
+            // 悬停区域正好是整个视图时没有信息量，跳过
+            if r.width > 40, r.height > 40, !sameRect(r, bounds) { list.append((r, "当前悬停区域")) }
+        }
+        if let sc = NSScreen.screens.first(where: { $0.frame.contains(NSEvent.mouseLocation) }) {
+            // 屏幕 frame 是左下原点全局坐标，转成这个视图的坐标（左上原点）
+            let tl = convert(NSPoint(x: sc.frame.minX, y: sc.frame.maxY), from: nil)
+            let r = NSRect(x: tl.x, y: tl.y, width: sc.frame.width, height: sc.frame.height)
+                .intersection(bounds)
+            if r.width > 40, r.height > 40, (list.first.map { !sameRect($0.rect, r) } ?? true) {
+                list.append((r, "光标所在屏幕"))
+            }
+        }
+        let inset = bounds.insetBy(dx: bounds.width * 0.18, dy: bounds.height * 0.16)
+        if list.last.map({ !sameRect($0.rect, inset) }) ?? true { list.append((inset, "居中默认框")) }
+        return list
+    }
+
+    /// 空格换候选框。以当前所在候选为基准做归一化映射，已经拖过的微调按比例带过去；
+    /// 偏离所有候选超过 80pt 就认为已经脱离，改用四点自身包围盒为基准（形状不变、随框缩放）。
+    private func cycleQuadPreset(_ dir: Int) {
+        let list = quadPresetList()
+        guard !list.isEmpty else { return }
+        let cur = quadPointsBox()
+        var nearest = 0
+        var best = CGFloat.greatestFiniteMagnitude
+        for (i, item) in list.enumerated() {
+            let r = item.rect
+            let d = abs(r.minX - cur.minX) + abs(r.minY - cur.minY)
+                  + abs(r.width - cur.width) + abs(r.height - cur.height)
+            if d < best { best = d; nearest = i }
+        }
+        let idx = ((nearest + dir) % list.count + list.count) % list.count
+        let target = list[idx].rect
+        let base = best < 80 ? list[nearest].rect : cur
+        if base.width > 1, base.height > 1 {
+            quadPoints = quadPoints.map { p in
+                let u = (p.x - base.minX) / base.width
+                let v = (p.y - base.minY) / base.height
+                return NSPoint(x: min(max(target.minX + u * target.width, 0), bounds.width),
+                               y: min(max(target.minY + v * target.height, 0), bounds.height))
+            }
+        } else {
+            quadPoints = rectPoints(target)
+        }
+        quadOutSize = Perspective.naturalSize(quad: quadPoints, scale: shot.scale)
+        syncQuadFields()
+        quadPreviewDirty = true
+        renderQuadPreview(force: true)
+        needsDisplay = true
+        // 气泡贴在新框下方（视图坐标 → 窗口 → 屏幕，Toast 要屏幕坐标）
+        if let w = window {
+            let local = NSPoint(x: target.midX, y: target.maxY + 8)
+            Toast.show("候选框 \(idx + 1)/\(list.count) · \(list[idx].name)",
+                       near: w.convertPoint(toScreen: convert(local, to: nil)), duration: 1.5)
+        }
     }
 
     fileprivate func exitQuadMode() {
@@ -2703,7 +2787,10 @@ extension OverlayView {
         case 36, 76: // 回车
             commitPerspective()
             return true
-        case 48: // Tab
+        case 48: // 空格：换候选框（Shift+空格反向）
+            cycleQuadPreset(mods.contains(.shift) ? -1 : 1)
+            return true
+        case 49: // Tab：换角点
             quadActive = (quadActive + 1) % 4
             needsDisplay = true
             return true
@@ -2949,7 +3036,7 @@ extension OverlayView {
     }
 
     private func drawQuadHint() {
-        let text = "拖 4 个角对齐要拉直的四角 · 拖四边形内部可整体移动 · Tab/1-4 换点 · 方向键微调 · R 重选 · ⏎ 校正 · Esc 退出"
+        let text = "拖 4 个角对齐要拉直的四角 · 拖四边形内部可整体移动 · Tab/1-4 换点 · 方向键微调 · 空格换候选框 · R 重选 · ⏎ 校正 · Esc 退出"
         let attrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 12, weight: .medium),
             .foregroundColor: NSColor.white.withAlphaComponent(0.92)
@@ -2964,6 +3051,20 @@ extension OverlayView {
 }
 
 extension OverlayView {
+    /// 自检：候选框列表（名字 + 矩形），子串与 Windows 侧一致
+    func testQuadPresets() -> [(String, NSRect)] { quadPresetList().map { ($0.name, $0.rect) } }
+
+    func testSetHoverRect(_ r: NSRect) { hoverRect = r; needsDisplay = true }
+
+    func testCycleQuadPreset(_ d: Int) { cycleQuadPreset(d) }
+
+    func testQuadPoints() -> [NSPoint] { quadPoints }
+
+    func testNudgeFirstPoint(dx: CGFloat, dy: CGFloat) {
+        quadPoints[0] = NSPoint(x: quadPoints[0].x + dx, y: quadPoints[0].y + dy)
+        needsDisplay = true
+    }
+
     /// 调试：按外部给的点重新开一次四点模式
     func testRestartQuad() {
         exitQuadMode()

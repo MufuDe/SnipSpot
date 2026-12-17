@@ -1370,6 +1370,38 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-quadpreset") {
+            CaptureController.shared.start(mode: .perspective, ignoringDelay: true)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                guard let v = NSApp.windows.compactMap({ $0.contentView as? OverlayView }).first else {
+                    print("没有 OverlayView"); fflush(stdout); exit(1)
+                }
+                func showPoints(_ tag: String) {
+                    let pts = v.testQuadPoints().map { String(format: "(%.0f,%.0f)", $0.x, $0.y) }
+                        .joined(separator: " ")
+                    print("\(tag)：四点 " + pts)
+                }
+                print("A 无悬停区域：候选 " + v.testQuadPresets()
+                        .map { "\($0.0) " + String(format: "(%.0f,%.0f,%.0fx%.0f)",
+                            $0.1.minX, $0.1.minY, $0.1.width, $0.1.height) }.joined(separator: " | "))
+                showPoints("A ")
+
+                v.testSetHoverRect(NSRect(x: 200, y: 150, width: 600, height: 400))
+                print("B 设悬停区域 (200,150,600x400)：候选 " + v.testQuadPresets()
+                        .map { $0.0 }.joined(separator: " → "))
+                v.testCycleQuadPreset(1)
+                showPoints("C 空格一次")
+
+                v.testNudgeFirstPoint(dx: 30, dy: 20)
+                showPoints("D 左上微调 +30,+20 ")
+                v.testCycleQuadPreset(1)
+                showPoints("E 再空格一次")
+                fflush(stdout)
+                exit(0)
+            }
+            return
+        }
+
         if let qi = CommandLine.arguments.firstIndex(of: "--test-quad") {
             var pts: [NSPoint] = []
             var i = qi + 1

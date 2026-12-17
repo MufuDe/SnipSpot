@@ -128,6 +128,28 @@ assets/icon-1024.png       图标源图
 
 ## 更新记录
 
+### 1.11.10（2026-12-17）
+
+**贴图的光标换成「张开的手 / 握紧的手」。**
+
+以前贴在图上一直是普通箭头，看不出这块能动。现在：停在贴图上给 `openHand`（`resetCursorRects` 里 `addCursorRect(bounds, cursor: .openHand)`），按住拖动时 `closedHand`，松手回来。
+
+- `NSCursor.closedHand.push()` 放在 `performDrag(with:)` **前面**、`pop()` 放后面。`performDrag` 是同步的——拖动期间就一直阻塞在这个调用里，松手才返回，所以 push/pop 天然是一对，不会出现「光标卡成握拳」。
+- 另加 `closedHandPushed` 标志挡住重复 push，避免异常路径把光标栈搞乱（光标栈错乱比光标不对更难受，得注销登录才能恢复）。
+- 双击关闭那条分支在 push 之前就 return 了，不会留下没 pop 的 push。
+
+自检 `--test-pincursor`（把光标 warp 到贴图中央，延后 0.35 秒等系统派发鼠标事件，再读 `NSCursor.current`）：
+
+```
+贴图 frame=548,352 360×240
+光标目标=728,472（AppKit 坐标）
+A 悬停在贴图上：NSCursor.current = openHand（张开的手，符合预期）
+B push closedHand 后：current = closedHand（符合预期）
+C pop 之后：current = 已复原
+```
+
+第一版想用 `screencapture -C` 截光标来看形状，实测截出来的整张图里根本没有光标——这个版本的 macOS 上 `-C` 拿不到光标图层。所以改成读 `NSCursor.current` 直接问系统「现在显示的是哪个光标」，比看图更硬。
+
 ### 1.11.9（2026-12-17）
 
 **贴图拖出屏幕会被拽回来（对齐 Windows 的 `KeepOnScreen`）。**

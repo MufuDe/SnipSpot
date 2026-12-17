@@ -383,7 +383,27 @@ final class PinView: NSView {
         (window as? PinWindow)?.select()
         window?.makeKeyAndOrderFront(nil)
         window?.makeFirstResponder(self)
+
+        // 按住变抓手、松手回张开的手：和系统里拖窗口的手感一致。
+        // performDrag 是同步的（拖动期间一直阻塞在这里），所以 push/pop 天然配对；
+        // closedHandPushed 只是防止异常路径重复 push 把光标栈搞乱。
+        if !closedHandPushed {
+            closedHandPushed = true
+            NSCursor.closedHand.push()
+        }
         window?.performDrag(with: event)
+        if closedHandPushed {
+            closedHandPushed = false
+            NSCursor.pop()
+        }
+    }
+
+    private var closedHandPushed = false
+
+    /// 停在贴图上时是「张开的手」，表示这块能被拖走；拖动时换成握紧的手。
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .openHand)
     }
 
     private var trackingArea: NSTrackingArea?

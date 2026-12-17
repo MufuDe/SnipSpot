@@ -196,6 +196,57 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-pincursor") {
+            // 1.11.10 自检：把光标挪到贴图中央，外部用 `screencapture -C`（带光标）截图核对
+            // 是不是「张开的手」。屏幕坐标原点和 NSScreen.frame 一致（左上为 0,0）。
+            let img = NSImage(size: NSSize(width: 360, height: 240))
+            img.lockFocus()
+            NSColor.systemOrange.setFill()
+            NSRect(x: 0, y: 0, width: 360, height: 240).fill()
+            img.unlockFocus()
+            let scr = NSScreen.main!
+            let vf = scr.visibleFrame
+            let origin = NSPoint(x: vf.midX - 180, y: vf.midY - 120)
+            let pin = PinManager.pin(image: img, at: origin, screen: scr)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                pin.makeKeyAndOrderFront(nil)
+                pin.makeFirstResponder(pin.contentView)
+                let f = pin.frame
+                let center = NSPoint(x: f.midX, y: f.midY)
+                // AppKit 左下原点 → 屏幕左上原点
+                let screenH = NSScreen.screens[0].frame.height
+                CGAssociateMouseAndMouseCursorPosition(1)
+                CGWarpMouseCursorPosition(CGPoint(x: center.x, y: screenH - center.y))
+                print("贴图 frame=\(Int(f.minX)),\(Int(f.minY)) \(Int(f.width))×\(Int(f.height))")
+                print("光标目标=\(Int(center.x)),\(Int(center.y))（AppKit 坐标）")
+                fflush(stdout)
+
+                // 光标真正生效要等系统派发一次鼠标移动，所以延后一问再读 NSCursor.current
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                    let c = NSCursor.current
+                    let name: String
+                    if c === NSCursor.openHand { name = "openHand（张开的手，符合预期）" }
+                    else if c === NSCursor.closedHand { name = "closedHand" }
+                    else if c === NSCursor.arrow { name = "arrow（箭头，未生效）" }
+                    else { name = "其它光标" }
+                    print("A 悬停在贴图上：NSCursor.current = \(name)")
+
+                    // 再核对「按住 → 握拳」这一段：等价的 push/pop 配对
+                    NSCursor.closedHand.push()
+                    print("B push closedHand 后：current = "
+                          + "\(NSCursor.current === NSCursor.closedHand ? "closedHand（符合预期）" : "未生效")")
+                    NSCursor.pop()
+                    print("C pop 之后：current = "
+                          + "\(NSCursor.current === NSCursor.closedHand ? "仍是 closedHand（异常）" : "已复原")")
+                    fflush(stdout)
+                }
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 6.0) {
+                for w in PinWindow.all { w.close() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) { NSApp.terminate(nil) }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-pinkeep") {
             // 1.11.9 自检：贴图拖到所有屏幕外之后，应被拽回最近那块屏，留 40pt 可见
             let img = NSImage(size: NSSize(width: 300, height: 200))

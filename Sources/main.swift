@@ -1370,6 +1370,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-ocrretry") {
+            let fake = OCRResult(lines: ["第一行", "第二行"], codes: [], codeKinds: [])
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                OCRResultPanel.show(fake)
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+                print("面板显示中=\(OCRResultPanel.isShowing)")
+                guard let p = NSApp.windows.compactMap({ $0 as? OCRResultPanel }).first else {
+                    print("没找到 OCRResultPanel"); fflush(stdout); exit(1)
+                }
+                p.testRetry()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.8) {
+                let overlays = NSApp.windows.filter { $0.contentView is OverlayView }
+                print("重选后面板还在=\(OCRResultPanel.isShowing)（应为 false）")
+                print("重选后覆盖层数=\(overlays.count)（应为 1）")
+                if let ol = overlays.first {
+                    print("覆盖层可见=\(ol.isVisible)，尺寸=\(Int(ol.frame.width))x\(Int(ol.frame.height))")
+                }
+                fflush(stdout); exit(0)
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-ocrjoin") {
             let samples: [(String, [String])] = [
                 ("中文整段", ["这是第一行文字，", "接着是第二行文字。", "第三行也是中文"]),

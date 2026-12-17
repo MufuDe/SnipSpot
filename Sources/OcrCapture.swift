@@ -184,7 +184,7 @@ final class OCRResultPanel: NSPanel {
 
     init(result: OCRResult) {
         self.result = result
-        super.init(contentRect: NSRect(x: 0, y: 0, width: 470, height: 380),
+        super.init(contentRect: NSRect(x: 0, y: 0, width: 520, height: 380),
                    styleMask: [.titled, .closable, .resizable],
                    backing: .buffered, defer: false)
         title = "捕获 OCR & QR"
@@ -249,6 +249,14 @@ final class OCRResultPanel: NSPanel {
         copyButton.autoresizingMask = [.minXMargin, .maxYMargin]
         content.addSubview(copyButton)
 
+        // 错框了不用关掉重来：收掉面板直接回到框选
+        let retryButton = NSButton(title: "重选区域", target: self, action: #selector(retryRegion))
+        retryButton.bezelStyle = .rounded
+        retryButton.frame = NSRect(x: w - 262, y: 14, width: 86, height: 28)
+        retryButton.autoresizingMask = [.minXMargin, .maxYMargin]
+        retryButton.toolTip = "把这块重新框一次（面板会收起）"
+        content.addSubview(retryButton)
+
         let closeButton = NSButton(title: "关闭", target: self, action: #selector(closePanel))
         closeButton.bezelStyle = .rounded
         closeButton.keyEquivalent = "\u{1b}"
@@ -260,6 +268,13 @@ final class OCRResultPanel: NSPanel {
     }
 
     /// 勾选框换了就只重排文字，不重新识别
+    /// 重新框选：收掉面板，直接回到 OCR 框选状态（不再走延时）
+    @objc private func retryRegion() {
+        OCRResultPanel.current = nil
+        close()
+        DispatchQueue.main.async { CaptureController.shared.start(mode: .ocr, ignoringDelay: true) }
+    }
+
     @objc private func toggleAutoCopy() {
         Settings.ocrAutoCopy = autoCopyBox.state == .on
     }
@@ -297,6 +312,9 @@ final class OCRResultPanel: NSPanel {
     @objc private func copyAll() {
         copyToPasteboard(quiet: false)
     }
+
+    /// 自检入口：走一遍「重选区域」
+    func testRetry() { retryRegion() }
 
     @objc private func closePanel() {
         close()

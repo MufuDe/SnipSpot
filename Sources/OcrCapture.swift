@@ -28,6 +28,42 @@ enum OCRText {
         ch.isASCII && (ch.isLetter || ch.isNumber)
     }
 
+    /// 句末标点：行尾是这些就认为一句话说完了，合并时断成新段落
+    private static let sentenceEnd: Set<Character> = ["。", "！", "？", "!", "?", "…", ".", "．"]
+
+    /// 跟在句末标点后、仍然属于这一句的收尾符号
+    private static let trailingChars: Set<Character> = ["」", "』", "”", "’", "）", ")", "】", "》", "〉"]
+
+    /// 行首是列表标记（- • · 1. 1、 (1) ①…）：这种行本来就应该各占一行
+    private static func startsListItem(_ line: String) -> Bool {
+        guard let first = line.first else { return false }
+        if "-•·*●○▪".contains(first) { return true }
+        // ①②③…（U+2460 起 20 个带圈数字）
+        if first.unicodeScalars.first.map({ $0.value >= 0x2460 && $0.value <= 0x2473 }) ?? false {
+            return true
+        }
+        // 数字开头的编号：1. / 1、 / 1) / (1) / （1）
+        var rest = Substring(line)
+        if first == "(" || first == "（" { rest = rest.dropFirst() }
+        var digits = ""
+        while let c = rest.first, c.isNumber { digits.append(c); rest = rest.dropFirst() }
+        guard !digits.isEmpty, digits.count <= 3 else { return false }
+        guard let sep = rest.first else { return false }
+        return ".、)）．".contains(sep)
+    }
+
+    /// 这段文字是不是刚说完一句（跳过 ” 」 ） 之类的收尾符号看最后一个实字）
+    private static func endsSentence(_ text: String) -> Bool {
+        let chars = Array(text)
+        var i = chars.count - 1
+        while i >= 0 {
+            let c = chars[i]
+            if trailingChars.contains(c) || c == " " { i -= 1; continue }
+            return sentenceEnd.contains(c)
+        }
+        return false
+    }
+
     /// 宽字符（中日韩），用来判断是不是中英交界
     @inline(__always) private static func isWide(_ ch: Character) -> Bool {
         ch.unicodeScalars.contains { $0.value > 0x2E80 }
@@ -47,6 +83,11 @@ enum OCRText {
             }
             if out.isEmpty || out.hasSuffix("\n") {
                 out += line
+                continue
+            }
+            // 上一行已经把话说完（句末标点收尾），或者这一行本身是列表项：都断行
+            if endsSentence(out) || startsListItem(line) {
+                out += "\n" + line
                 continue
             }
             if let a = out.last, let b = line.first {

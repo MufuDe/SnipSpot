@@ -1376,7 +1376,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 ("英文整段", ["Hello world", "this is a test", "of joining lines"]),
                 ("中英混排", ["SnipSpot 是一个", "macOS 上的截图工具"]),
                 ("空行分段", ["第一段第一行", "第一段第二行", "", "第二段第一行"]),
-                ("单行", ["只有一行"])
+                ("单行", ["只有一行"]),
+                ("句末断段", ["这是第一段。", "这是第二段。", "第三段没有句号"]),
+                ("冒号续接", ["清单如下：", "第一项", "第二项"]),
+                ("列表项", ["安装步骤：", "1. 下载 dmg", "2. 拖进 Applications", "（3）完成"]),
+                ("引号收尾", ["他说「走吧。」", "然后我们出发了。"]),
+                ("英文断段", ["This is one.", "This is two.", "and continues"])
             ]
             for (name, lines) in samples {
                 print("== \(name) ==")

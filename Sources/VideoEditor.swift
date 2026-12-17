@@ -430,12 +430,13 @@ final class VideoEditor: NSObject, NSWindowDelegate {
         let isGIF = formatPopup.indexOfSelectedItem == 1
         let base = url.deletingPathExtension().lastPathComponent
         let panel = NSSavePanel()
-        panel.directoryURL = url.deletingLastPathComponent()
+        SaveDir.apply(to: panel, fallback: url.deletingLastPathComponent())
         panel.nameFieldStringValue = "\(base) 剪辑.\(isGIF ? "gif" : "mp4")"
         panel.canCreateDirectories = true
         panel.title = isGIF ? "导出 GIF" : "导出 MP4"
         panel.beginSheetModal(for: window) { [weak self] resp in
             guard resp == .OK, let dest = panel.url, let self else { return }
+            SaveDir.note(dest)
             Toast.show(isGIF ? "正在导出 GIF…" : "正在导出 MP4…", duration: 1.6)
             let composed = VEComposition.build(asset: self.asset,
                                               trimStart: self.trimStart,

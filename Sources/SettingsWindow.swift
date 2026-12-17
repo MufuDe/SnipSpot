@@ -223,6 +223,9 @@ final class SettingsWindowController: NSWindowController {
                                         tag: 0, action: #selector(togglePinShadow)))
         content.addArrangedSubview(check("贴图缩略图（图比屏幕大时，鼠标移上去才出现）", on: Settings.pinMinimap,
                                         tag: 0, action: #selector(togglePinMinimap)))
+        content.addArrangedSubview(check("保存对话框记住上次的位置（关掉则每次从默认目录开始）",
+                                        on: Settings.rememberSaveDir, tag: 0,
+                                        action: #selector(toggleRememberSaveDir)))
 
         let countRow = NSStackView()
         countRow.orientation = .horizontal
@@ -249,6 +252,12 @@ final class SettingsWindowController: NSWindowController {
 
     @objc private func toggleHints() {
         Settings.hintsEnabled.toggle()
+        notify()
+        selectTab(current)
+    }
+
+    @objc private func toggleRememberSaveDir() {
+        Settings.rememberSaveDir.toggle()
         notify()
         selectTab(current)
     }

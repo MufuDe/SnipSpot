@@ -182,9 +182,11 @@ final class DiagnosticsWindowController: NSObject, NSWindowDelegate {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = "snipspot-自检-\(fileNameStamp()).txt"
         panel.allowedContentTypes = [.plainText]
+        SaveDir.apply(to: panel, fallback: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
         panel.beginSheetModal(for: window ?? NSApp.keyWindow ?? NSWindow()) { resp in
             guard resp == .OK, let url = panel.url else { return }
             try? self.textView.string.write(to: url, atomically: true, encoding: .utf8)
+            SaveDir.note(url)
             self.status.stringValue = "已保存：\(url.path)"
         }
     }

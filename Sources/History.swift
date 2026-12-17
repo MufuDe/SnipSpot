@@ -120,8 +120,30 @@ enum History {
         return list.count
     }
 
+    /// 「用原图替换这条历史」：把备份盖回历史文件，然后删掉备份——这张图不再算标注过
+    @discardableResult
+    static func promoteOriginal(at key: String) -> Bool {
+        guard !key.isEmpty else { return false }
+        let fm = FileManager.default
+        let src = originalsDirectory.appendingPathComponent(key)
+        let dst = directory.appendingPathComponent(key)
+        guard fm.fileExists(atPath: src.path) else { return false }
+        do {
+            if fm.fileExists(atPath: dst.path) { try fm.removeItem(at: dst) }
+            try fm.moveItem(at: src, to: dst)
+            PinRecords.markUnedited(key)
+            Log.write("原图已覆盖回历史 · \(key)")
+            return true
+        } catch {
+            Log.write("原图覆盖失败 · \(key)：\(error.localizedDescription)")
+            return false
+        }
+    }
+
     /// 清掉没有对应历史文件的原图备份（历史被裁剪或用户删过图）
     static func pruneOriginals(existing: Set<String>) {
+        // 勾了「原图备份永久保留」就不动，哪怕对应历史已经被裁掉
+        guard !Settings.keepOriginals else { return }
         let fm = FileManager.default
         let backups = (try? fm.contentsOfDirectory(at: originalsDirectory,
                                                   includingPropertiesForKeys: nil)) ?? []

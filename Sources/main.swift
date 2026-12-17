@@ -1536,6 +1536,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-promote") {
+            // 1.11.23 自检：用原图替换历史 → 历史变回原图像素、备份被吃掉、✎ 消失；
+            // keepOriginals=true 时裁剪不再删备份
+            func sample(_ url: URL) -> String {
+                guard let im = NSImage(contentsOf: url),
+                      let cg = im.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                      let c = NSBitmapImageRep(cgImage: cg).colorAt(x: 60, y: 40) else { return "读取失败" }
+                return String(format: "r=%.2f g=%.2f b=%.2f", c.redComponent, c.greenComponent, c.blueComponent)
+            }
+            let teal = NSImage(size: NSSize(width: 200, height: 140))
+            teal.lockFocus(); NSColor.systemTeal.setFill()
+            NSRect(x: 0, y: 0, width: 200, height: 140).fill(); teal.unlockFocus()
+            guard let url = History.add(teal) else { print("历史写入失败"); NSApp.terminate(nil); return }
+            let key = url.lastPathComponent
+            History.backupOriginal(key: key)
+            let backup = History.originalsDirectory.appendingPathComponent(key)
+            let red = NSImage(size: NSSize(width: 200, height: 140))
+            red.lockFocus(); NSColor.systemRed.setFill()
+            NSRect(x: 0, y: 0, width: 200, height: 140).fill(); red.unlockFocus()
+            History.replace(red, at: key)
+            PinRecords.save(key, origin: NSPoint(x: 400, y: 500), shadow: true,
+                            size: NSSize(width: 200, height: 140), edited: true)
+            print("替换前历史像素：\(sample(url))（应为红）")
+            print("替换前 ✎：\(PinRecords.get(key)?.edited == true)")
+            print("备份存在：\(FileManager.default.fileExists(atPath: backup.path))")
+            let item = NSMenuItem(title: "用原图替换", action: nil, keyEquivalent: "")
+            item.representedObject = url
+            self.replaceWithOriginal(item)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                print("替换后历史像素：\(sample(url))（应为青绿 teal）")
+                print("替换后 ✎：\(PinRecords.get(key)?.edited == true)")
+                print("备份还在：\(FileManager.default.fileExists(atPath: backup.path))（应为 false）")
+                // 保留策略：keepOriginals=true 时裁剪不该动备份
+                let keepBackup = History.originalsDirectory.appendingPathComponent("keep-test.png")
+                try? FileManager.default.copyItem(at: url, to: keepBackup)
+                let old = Settings.keepOriginals
+                Settings.keepOriginals = true
+                History.pruneOriginals(existing: [])
+                let keptWhenOn = FileManager.default.fileExists(atPath: keepBackup.path)
+                Settings.keepOriginals = false
+                print("keepOriginals=true 时未被裁剪：\(keptWhenOn)（应为 true）")
+                try? FileManager.default.removeItem(at: keepBackup)
+                for w in PinWindow.all { w.close() }
+                try? FileManager.default.removeItem(at: url)
+                PinRecords.remove(key)
+                Settings.keepOriginals = old
+                print("结束")
+                fflush(stdout)
+                NSApp.terminate(nil)
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-recentmark") {
             // 1.11.21 自检：标注过的图在「最近捕获」里带 ✎ 记号，没标注的不带
             let img = NSImage(size: NSSize(width: 200, height: 140))
@@ -2318,6 +2370,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSWorkspace.shared.open(History.directory)
     }
 
+    @objc private func openOriginalsFolder() {
+        NSWorkspace.shared.open(History.originalsDirectory)
+    }
+
     private func refreshRecentMenu() {
         recentMenu.removeAllItems()
         let files = Array(History.files().prefix(Settings.recentCount))
@@ -2368,6 +2424,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     keyEquivalent: "")
             folder.target = self
             recentMenu.addItem(folder)
+            let originals = NSMenuItem(title: anyMarked ? "打开原图备份文件夹"
+                                                        : "打开原图备份文件夹（暂无）",
+                                       action: anyMarked ? #selector(openOriginalsFolder) : nil,
+                                       keyEquivalent: "")
+            if anyMarked { originals.target = self } else { originals.isEnabled = false }
+            recentMenu.addItem(originals)
         }
     }
 
@@ -2379,6 +2441,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         pinOriginal.target = self
         pinOriginal.representedObject = url
         menu.addItem(pinOriginal)
+        let overwrite = NSMenuItem(title: "用原图替换这条历史（去掉标注）",
+                                   action: #selector(replaceWithOriginal(_:)), keyEquivalent: "")
+        overwrite.target = self
+        overwrite.representedObject = url
+        menu.addItem(overwrite)
         let reveal = NSMenuItem(title: "在 Finder 中显示", action: #selector(revealRecent(_:)),
                                 keyEquivalent: "")
         reveal.target = self
@@ -2414,6 +2481,29 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         origin.y = max(vf.minY + 8, min(origin.y, vf.maxY - min(img.size.height, vf.height) - 8))
         PinManager.pin(image: img, at: origin, screen: screen, history: newURL)
         Log.write("动作：贴回原图 \(url.lastPathComponent)（新历史 \(newURL?.lastPathComponent ?? "无")）")
+    }
+
+    /// 用原图覆盖这条历史：这条变成没标注的样子，✎ 消失，文件名不变
+    @objc private func replaceWithOriginal(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        let key = url.lastPathComponent
+        guard History.promoteOriginal(at: key) else {
+            Toast.show("原图覆盖失败：备份可能已不在")
+            Log.write("动作：用原图替换历史失败 \(key)")
+            return
+        }
+        // 屏幕上如果有这张图的贴图，也换成原图，不然看到的还是旧标注
+        for pin in PinWindow.all where pin.historyKey == key {
+            if let img = NSImage(contentsOf: url) {
+                pin.setImage(img, remember: false, reason: "用原图替换")
+                // 这张图现在算是干净的了，别再标成「标注过」
+                pin.hasEdits = false
+                pin.saveState()
+            }
+        }
+        refreshRecentMenu()
+        Toast.show("已用原图替换，标注没了")
+        Log.write("动作：用原图替换历史 \(key)")
     }
 
     @objc private func configureRecentCount() {

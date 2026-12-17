@@ -68,6 +68,12 @@ enum Settings {
     }
 
     /// 保存对话框是否沿用上次存到的目录（关掉就每次从默认目录重新选）
+    /// 原图备份（history/原始/）是否永久保留：默认 false = 跟着历史裁剪一起清
+    static var keepOriginals: Bool {
+        get { UserDefaults.standard.bool(forKey: "keepOriginals") }
+        set { UserDefaults.standard.set(newValue, forKey: "keepOriginals") }
+    }
+
     static var rememberSaveDir: Bool {
         get {
             if UserDefaults.standard.object(forKey: "rememberSaveDir") == nil { return true }

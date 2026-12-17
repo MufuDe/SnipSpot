@@ -1483,6 +1483,41 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-repinsize") {
+            // 1.11.19 自检：只缩放、不拖动，关掉再贴回，尺寸应原样复原
+            let img = NSImage(size: NSSize(width: 300, height: 180))
+            img.lockFocus()
+            NSColor.systemIndigo.setFill()
+            NSRect(x: 0, y: 0, width: 300, height: 180).fill()
+            img.unlockFocus()
+            guard let url = History.add(img) else { print("历史写入失败"); NSApp.terminate(nil); return }
+            PinManager.pin(image: img, at: NSPoint(x: 320, y: 520), screen: NSScreen.main!, history: url)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                guard let pin = PinWindow.all.last else { print("没贴出来"); NSApp.terminate(nil); return }
+                print("原始 frame=\(pin.frame) 实测 \(pin.displayPercent)%")
+                pin.debugZoom(1.6)                       // 只缩放，不换位置
+                print("放大后 frame=\(pin.frame) 实测 \(pin.displayPercent)%")
+                pin.close()
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    let rec = PinRecords.get(url.lastPathComponent)
+                    print("记录 w/h=\(String(describing: rec?.w))/\(String(describing: rec?.h))")
+                    _ = PinManager.pinRecent(url)
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                        if let p = PinWindow.all.last {
+                            print("重新贴回 frame=\(p.frame) 实测 \(p.displayPercent)%")
+                        } else { print("重新贴回失败") }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                            for w in PinWindow.all { w.close() }
+                            try? FileManager.default.removeItem(at: url)
+                            PinRecords.remove(url.lastPathComponent)
+                            print("结束")
+                            NSApp.terminate(nil)
+                        }
+                    }
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-repin") {
             // 1) 造图入历史 2) 贴在 (320,520)、关掉阴影 3) 关闭 4) 按「最近捕获」重新贴回 5) 核对
             let img = NSImage(size: NSSize(width: 300, height: 180))

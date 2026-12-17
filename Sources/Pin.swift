@@ -191,11 +191,18 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         return true
     }
 
-    init(image: NSImage, origin: NSPoint, group: Int, screen: NSScreen? = nil) {
+    /// - Parameter displaySize: 指定的显示尺寸（重新贴图时按上次缩放还原）；nil 就用原图 1:1
+    init(image: NSImage, origin: NSPoint, group: Int, screen: NSScreen? = nil, displaySize: NSSize? = nil) {
         self.image = image
         self.groupIndex = group
-        var size = image.size
+        var size = displaySize ?? image.size
+        let natural = image.size
         if size.width < 10 || size.height < 10 { size = NSSize(width: 10, height: 10) }
+        // 指定尺寸只接受「合理范围」：不小于 60×40pt 就认，太小的当作存档坏了，回到 1:1
+        // （放大上限交给下面的屏幕适配和 zoom(by:) 那一套 ±范围，跟 win 的 ClampZoom 对得上）
+        if displaySize != nil, size.width < 60 || size.height < 40 {
+            size = natural
+        }
         // 只在比整块屏幕还大（比如多屏拼图）时才等比缩小，保证贴图与原区域一样大、位置一致
         let host = screen ?? NSScreen.screens.first { $0.frame.contains(origin) } ?? NSScreen.main
         if let host {
@@ -228,10 +235,10 @@ final class PinWindow: NSWindow, NSWindowDelegate {
     override var canBecomeKey: Bool { true }
     override var canBecomeMain: Bool { false }
 
-    /// 把「贴在哪、带不带阴影」记到这张图对应的历史记录上
+    /// 把「贴在哪、多大、带不带阴影」记到这张图对应的历史记录上
     func saveState() {
         guard let key = historyKey else { return }
-        PinRecords.save(key, origin: frame.origin, shadow: showsShadow)
+        PinRecords.save(key, origin: frame.origin, shadow: showsShadow, size: frame.size)
     }
 
     /// 菜单栏总开关：改默认值，并把屏幕上的贴图一起改过来
@@ -556,7 +563,7 @@ enum PinManager {
                    duration: 4.0)
     }
 
-    /// 点「最近捕获」：按上次关闭时的位置和阴影原样贴回，缩放回到 1:1（画面尺寸 = 图片尺寸）
+    /// 点「最近捕获」：按上次关闭时的位置、大小、阴影原样贴回（缩放也一起复原）
     @discardableResult
     static func pinRecent(_ url: URL) -> Bool {
         guard var img = NSImage(contentsOf: url) else { return false }
@@ -568,6 +575,13 @@ enum PinManager {
             return s.visibleFrame.insetBy(dx: -8, dy: -8).contains(NSPoint(x: rec.x, y: rec.y))
         } ?? NSScreen.main!
 
+        // 上次的显示尺寸（缩放过的就按缩放后的还原；老记录没有就 1:1）
+        var displaySize: NSSize?
+        if let rec, let rw = rec.w, let rh = rec.h, rw >= 60, rh >= 40 {
+            displaySize = NSSize(width: rw, height: rh)
+        }
+        let shown = displaySize ?? img.size
+
         var origin: NSPoint
         if let rec {
             origin = NSPoint(x: rec.x, y: rec.y)
@@ -578,17 +592,18 @@ enum PinManager {
         }
         // 别让贴图整块跑到屏幕外
         let vf = screen.visibleFrame
-        origin.x = max(vf.minX + 8, min(origin.x, vf.maxX - min(img.size.width, vf.width) - 8))
-        origin.y = max(vf.minY + 8, min(origin.y, vf.maxY - min(img.size.height, vf.height) - 8))
+        origin.x = max(vf.minX + 8, min(origin.x, vf.maxX - min(shown.width, vf.width) - 8))
+        origin.y = max(vf.minY + 8, min(origin.y, vf.maxY - min(shown.height, vf.height) - 8))
 
-        let w = PinWindow(image: img, origin: origin, group: currentGroup, screen: screen)
+        let w = PinWindow(image: img, origin: origin, group: currentGroup, screen: screen,
+                          displaySize: displaySize)
         w.historyKey = key
         w.showsShadow = rec?.shadow ?? Settings.pinShadow
         w.makeKeyAndOrderFront(nil)
         w.makeFirstResponder(w.contentView)
         w.select()
         NSApp.activate(ignoringOtherApps: true)
-        Log.write("动作：重新贴图 \(key)（原点 \(origin.x), \(origin.y)，阴影 \(w.showsShadow)）")
+        Log.write("动作：重新贴图 \(key)（原点 \(origin.x), \(origin.y) · 显示 \(Int(w.frame.width))×\(Int(w.frame.height)) · 实测 \(w.displayPercent)% · 阴影 \(w.showsShadow)）")
         return true
     }
 

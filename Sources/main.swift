@@ -196,6 +196,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-pinkeep") {
+            // 1.11.9 自检：贴图拖到所有屏幕外之后，应被拽回最近那块屏，留 40pt 可见
+            let img = NSImage(size: NSSize(width: 300, height: 200))
+            img.lockFocus()
+            NSColor.systemTeal.setFill()
+            NSRect(x: 0, y: 0, width: 300, height: 200).fill()
+            img.unlockFocus()
+            let scr = NSScreen.main!
+            let vf = scr.visibleFrame
+            let pin = PinManager.pin(image: img, at: NSPoint(x: vf.minX + 100, y: vf.minY + 100),
+                                     screen: scr)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                print("A 正常位置：\(Int(pin.frame.minX)),\(Int(pin.frame.minY))"
+                      + " · 与屏幕相交=\(pin.frame.intersects(vf))")
+
+                // 拖到屏幕右侧很远处（模拟用户把它甩出屏外）。
+                // 注意：程序化移动时鼠标键是松的，windowDidMove 会立刻纠正，
+                // 所以这里打的是「请求落点 → 实际落点」，不是原样停在外面。
+                let target = NSPoint(x: vf.maxX + 1200, y: vf.minY + 60)
+                pin.setFrameOrigin(target)
+                print("B 请求甩到 \(Int(target.x)),\(Int(target.y)) → 实际落在 "
+                      + "\(Int(pin.frame.minX)),\(Int(pin.frame.minY))"
+                      + " · 屏幕可视区右边界 \(Int(vf.maxX))"
+                      + " · 与屏幕相交=\(pin.frame.intersects(vf))")
+
+                pin.keepOnScreenIfNeeded()
+                let f = pin.frame
+                let vis = f.intersection(vf)
+                print("C 拽回后：\(Int(f.minX)),\(Int(f.minY)) size \(Int(f.width))×\(Int(f.height))"
+                      + " · 与屏幕相交=\(f.intersects(vf))"
+                      + " · 可见宽 \(Int(vis.width))（应≈40）")
+
+                // 屏内小挪一下不该被误拽
+                let before = pin.frame.origin
+                pin.setFrameOrigin(NSPoint(x: before.x - 30, y: before.y - 20))
+                pin.keepOnScreenIfNeeded()
+                print("D 屏内小挪：从 \(Int(before.x)),\(Int(before.y)) 到 "
+                      + "\(Int(pin.frame.minX)),\(Int(pin.frame.minY)) · 未被误拽="
+                      + "\((pin.frame.minX == before.x - 30 && pin.frame.minY == before.y - 20))")
+
+                for w in PinWindow.all { w.close() }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) { NSApp.terminate(nil) }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-pingroups") {
             // 1.11.4 自检：贴图组子菜单的张数 / 勾选 / 置灰，以及「移到另一组」
             let mk = { (label: String) -> NSImage in

@@ -173,6 +173,11 @@ final class PinWindow: NSWindow, NSWindowDelegate {
         updateMinimap()
         logGeometry(reason, label: "左上角", before: before,
                     after: NSPoint(x: frame.minX, y: frame.maxY))
+        // 标完就把画面写回这条历史：不然关掉之后「最近捕获」贴回来的是没标注的原图
+        if let key = historyKey, History.replace(img, at: key) {
+            saveState()
+            Log.write("贴图回写历史 · \(key) · \(reason)")
+        }
     }
 
     /// ⌘Z：在「这次编辑」和「上一次画面」之间来回切。
@@ -514,8 +519,10 @@ final class PinView: NSView {
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
         panel.nameFieldStringValue = "SnipSpot-pin.png"
+        SaveDir.apply(to: panel, fallback: FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first)
         if panel.runModal() == .OK, let url = panel.url {
             try? data.write(to: url)
+            SaveDir.note(url)
         }
     }
 

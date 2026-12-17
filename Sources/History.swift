@@ -33,6 +33,23 @@ enum History {
         return url
     }
 
+    /// 把改过的画面写回原来那个历史文件（贴图上标完再关掉，「最近捕获」贴回来要带标注）
+    @discardableResult
+    static func replace(_ image: NSImage, at key: String) -> Bool {
+        guard !key.isEmpty,
+              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return false }
+        let rep = NSBitmapImageRep(cgImage: cg)
+        guard let data = rep.representation(using: .png, properties: [:]) else { return false }
+        let url = directory.appendingPathComponent(key)
+        do {
+            try data.write(to: url, options: .atomic)
+            return true
+        } catch {
+            Log.write("历史回写失败 · \(key)：\(error.localizedDescription)")
+            return false
+        }
+    }
+
     static func files() -> [URL] {
         let fm = FileManager.default
         let list = (try? fm.contentsOfDirectory(at: directory,

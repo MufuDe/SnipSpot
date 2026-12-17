@@ -67,6 +67,27 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "ocrAutoCopy") }
     }
 
+    /// 保存对话框是否沿用上次存到的目录（关掉就每次从默认目录重新选）
+    static var rememberSaveDir: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: "rememberSaveDir") == nil { return true }
+            return UserDefaults.standard.bool(forKey: "rememberSaveDir")
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "rememberSaveDir") }
+    }
+
+    /// 上一次存文件所在的目录（绝对路径）
+    static var lastSaveDir: String? {
+        get { UserDefaults.standard.string(forKey: "lastSaveDir") }
+        set {
+            if let newValue, !newValue.isEmpty {
+                UserDefaults.standard.set(newValue, forKey: "lastSaveDir")
+            } else {
+                UserDefaults.standard.removeObject(forKey: "lastSaveDir")
+            }
+        }
+    }
+
     /// 菜单栏里被用户关掉的项（有快捷键的项永远显示，不参与这个集合）
     static var hiddenMenuItems: Set<String> {
         get { Set(UserDefaults.standard.stringArray(forKey: "hiddenMenuItems") ?? []) }
@@ -113,6 +134,29 @@ enum Settings {
         guard let d = lastRegion, let x = d["x"], let y = d["y"],
               let w = d["w"], let h = d["h"], w > 4, h > 4 else { return nil }
         return NSRect(x: x, y: y, width: w, height: h)
+    }
+}
+
+/// 保存对话框的「上次存哪」：开了记住就用上次的目录，否则用调用方给的默认目录
+enum SaveDir {
+    /// 上次的目录（目录已经不在了就当作没有）
+    static var last: URL? {
+        guard Settings.rememberSaveDir,
+              let p = Settings.lastSaveDir, !p.isEmpty else { return nil }
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue else { return nil }
+        return URL(fileURLWithPath: p, isDirectory: true)
+    }
+
+    /// 开对话框前调：把目录指向上次存的地方
+    static func apply(to panel: NSSavePanel, fallback: URL?) {
+        panel.directoryURL = last ?? fallback
+    }
+
+    /// 存成功后调：记下这次存到哪
+    static func note(_ url: URL?) {
+        guard Settings.rememberSaveDir, let url else { return }
+        Settings.lastSaveDir = url.deletingLastPathComponent().path
     }
 }
 

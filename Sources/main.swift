@@ -1483,6 +1483,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-savedir") {
+            // 1.11.20 自检：保存目录记忆的三种情形
+            let fallback = URL(fileURLWithPath: "/tmp")
+            let keepRemember = Settings.rememberSaveDir
+            let keepLast = Settings.lastSaveDir
+            defer {
+                Settings.rememberSaveDir = keepRemember
+                Settings.lastSaveDir = keepLast
+            }
+            func probe(_ label: String) {
+                let panel = NSSavePanel()
+                SaveDir.apply(to: panel, fallback: fallback)
+                print("\(label) → \(panel.directoryURL?.path ?? "nil")")
+            }
+            Settings.rememberSaveDir = true
+            Settings.lastSaveDir = NSHomeDirectory() + "/Documents"
+            probe("记住开 + 目录存在")
+            Settings.lastSaveDir = "/Volumes/不存在的盘/xxx"
+            probe("记住开 + 目录不存在（应回落 fallback）")
+            Settings.lastSaveDir = NSHomeDirectory() + "/Documents"
+            Settings.rememberSaveDir = false
+            probe("记住关（应回落 fallback）")
+            SaveDir.note(URL(fileURLWithPath: NSHomeDirectory() + "/Documents/a.png"))
+            Settings.rememberSaveDir = true
+            print("note 后 lastSaveDir=\(Settings.lastSaveDir ?? "nil")")
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+        if CommandLine.arguments.contains("--test-pinwriteback") {
+            // 1.11.20 自检：贴图上编辑 → 历史文件应被覆盖成编辑后的画面，重新贴回也是新画面
+            let img = NSImage(size: NSSize(width: 240, height: 160))
+            img.lockFocus()
+            NSColor.systemGray.setFill()
+            NSRect(x: 0, y: 0, width: 240, height: 160).fill()
+            img.unlockFocus()
+            guard let url = History.add(img) else { print("历史写入失败"); NSApp.terminate(nil); return }
+            let key = url.lastPathComponent
+            func sample(_ u: URL) -> String {
+                guard let im = NSImage(contentsOf: u),
+                      let cg = im.cgImage(forProposedRect: nil, context: nil, hints: nil),
+                      let c = NSBitmapImageRep(cgImage: cg).colorAt(x: 120, y: 80) else { return "读取失败" }
+                return String(format: "r=%.2f g=%.2f b=%.2f", c.redComponent, c.greenComponent, c.blueComponent)
+            }
+            print("编辑前历史中心像素：\(sample(url))")
+            PinManager.pin(image: img, at: NSPoint(x: 400, y: 500), screen: NSScreen.main!, history: url)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                guard let pin = PinWindow.all.last else { print("没贴出来"); NSApp.terminate(nil); return }
+                let edited = NSImage(size: NSSize(width: 240, height: 160))
+                edited.lockFocus()
+                NSColor.systemRed.setFill()
+                NSRect(x: 0, y: 0, width: 240, height: 160).fill()
+                edited.unlockFocus()
+                pin.setImage(edited, reason: "自检模拟编辑")
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    let after = History.directory.appendingPathComponent(key)
+                    print("编辑后历史中心像素：\(sample(after))")
+                    pin.close()
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        _ = PinManager.pinRecent(url)
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                            if let p = PinWindow.all.last {
+                                let c = p.image.representations.first
+                                print("重新贴回：\(Int(p.frame.width))×\(Int(p.frame.height)) rep=\(c?.pixelsWide ?? 0)×\(c?.pixelsHigh ?? 0)")
+                            } else { print("重新贴回失败") }
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                                for w in PinWindow.all { w.close() }
+                                try? FileManager.default.removeItem(at: url)
+                                PinRecords.remove(key)
+                                print("结束")
+                                NSApp.terminate(nil)
+                            }
+                        }
+                    }
+                }
+            }
+            return
+        }
         if CommandLine.arguments.contains("--test-repinsize") {
             // 1.11.19 自检：只缩放、不拖动，关掉再贴回，尺寸应原样复原
             let img = NSImage(size: NSSize(width: 300, height: 180))

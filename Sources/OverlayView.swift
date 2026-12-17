@@ -1433,7 +1433,7 @@ final class OverlayView: NSView {
         let fmt = DateFormatter()
         fmt.dateFormat = "yyyyMMdd-HHmmss"
         panel.nameFieldStringValue = "SnipSpot-\(fmt.string(from: Date())).png"
-        panel.directoryURL = FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first
+        SaveDir.apply(to: panel, fallback: FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first)
         controller.hideOverlaysForPanel()
         panel.begin { resp in
             if resp == .OK, let url = panel.url,
@@ -1441,6 +1441,7 @@ final class OverlayView: NSView {
                 let rep = NSBitmapImageRep(cgImage: cg)
                 let data = rep.representation(using: .png, properties: [:])
                 if let data { try? data.write(to: url) }
+                SaveDir.note(url)
             }
             self.controller.finish(message: nil)
         }
@@ -1452,9 +1453,10 @@ final class OverlayView: NSView {
         let historyURL = History.add(img)
         if let target = editTarget {
             controller.finish(message: nil)
-            target.setImage(img)
-            // 重新编辑后画面变了，历史里是新文件，现场记录也跟着挂到新文件上
+            // 先挂上新历史文件，再换图：setImage 会把画面写回 historyKey 指向的文件，
+            // 顺序反了就会把「原来那张」的历史也覆盖成编辑后的样子
             target.historyKey = historyURL?.lastPathComponent
+            target.setImage(img)
             return
         }
         // selRect 是"窗口内 flipped 坐标"（左上为原点、y 向下），

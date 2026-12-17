@@ -210,6 +210,13 @@ enum Log {
         return dir.appendingPathComponent("events.log")
     }
 
+    /// 最后 n 行，诊断包用
+    static func tail(_ n: Int = 20) -> String {
+        guard let text = try? String(contentsOf: file, encoding: .utf8) else { return "" }
+        let lines = text.split(separator: "\n", omittingEmptySubsequences: true)
+        return lines.suffix(n).joined(separator: "\n")
+    }
+
     static func write(_ text: String) {
         let fmt = DateFormatter()
         fmt.dateFormat = "MM-dd HH:mm:ss.SSS"

@@ -161,6 +161,21 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "historySearch") }
     }
 
+    /// 最近搜索过的词（最新的在前，最多 5 条）
+    static var recentSearches: [String] {
+        get { UserDefaults.standard.stringArray(forKey: "recentSearches") ?? [] }
+        set { UserDefaults.standard.set(Array(newValue.prefix(5)), forKey: "recentSearches") }
+    }
+
+    /// 记一条搜索词：空的丢掉、重复的提到最前面
+    static func noteSearch(_ text: String) {
+        let t = text.trimmingCharacters(in: .whitespaces)
+        guard !t.isEmpty else { return }
+        var list = recentSearches.filter { $0 != t }
+        list.insert(t, at: 0)
+        recentSearches = list
+    }
+
     /// 原图备份（history/原始/）是否永久保留：默认 false = 跟着历史裁剪一起清
     static var keepOriginals: Bool {
         get { UserDefaults.standard.bool(forKey: "keepOriginals") }

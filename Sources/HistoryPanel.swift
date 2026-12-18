@@ -40,6 +40,8 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     private let manageButton = NSButton(frame: .zero)
     private let policyButton = NSButton(frame: .zero)
     private var tagWatcher: TagPopWatcher?
+    /// 最近搜索的延迟记录（连着敲字时只记最终那串）
+    private var noteRecentTimer: Timer?
     /// 当前标签筛选（nil = 不过滤）
     /// 多标签筛选：多个标签取交集（同时带这几个标签才留下）
     private var tagFilters: Set<String> = Set(Settings.historyTags)
@@ -97,6 +99,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         search.action = #selector(searchChanged)
         search.sendsSearchStringImmediately = true
         search.controlSize = .small
+        search.delegate = self
+        // 放大镜点开就是最近搜过的词（NSSearchField 自带这个菜单，不用自己画）
+        search.recentSearches = Settings.recentSearches
+        search.maximumRecents = 5
         search.translatesAutoresizingMaskIntoConstraints = false
         top.addSubview(search)
 
@@ -527,6 +533,13 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     }
 
     /// 自检用：当前列表分成几天、每节标题与条数
+    /// 自检用：模拟在搜索框里按 Esc，返回清空后的内容
+    func debugEscSearch(_ typed: String) -> String {
+        search.stringValue = typed
+        _ = control(search, textView: NSTextView(), doCommandBy: #selector(NSResponder.cancelOperation(_:)))
+        return search.stringValue
+    }
+
     /// 自检用：拿一条真实文件按 query 判断命不命中
     func debugMatch(_ url: URL, query: String) -> Bool {
         let info = CaptureThumbnail.load(url: url)
@@ -944,6 +957,19 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     @objc private func searchChanged() {
         Settings.historySearch = search.stringValue
         reload()
+        noteRecentLater(search.stringValue)
+    }
+
+    /// 想一会儿再记：连续敲字时不要每条前缀都塞进最近搜索
+    private func noteRecentLater(_ text: String) {
+        noteRecentTimer?.invalidate()
+        guard !text.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+        let t = Timer(timeInterval: 0.9, repeats: false) { [weak self] _ in
+            Settings.noteSearch(text)
+            self?.search.recentSearches = Settings.recentSearches
+        }
+        noteRecentTimer = t
+        RunLoop.main.add(t, forMode: .common)
     }
 
     /// 设搜索词并刷新（自检走这里）
@@ -2337,5 +2363,26 @@ final class DayRailView: NSView {
             if d < bestD { bestD = d; best = i }
         }
         return best
+    }
+}
+
+
+extension HistoryPanelController: NSSearchFieldDelegate {
+    /// Esc 一键清空搜索；回车立刻把这一串记进最近搜索
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy commandSelector: Selector) -> Bool {
+        guard control === search else { return false }
+        if commandSelector == #selector(NSResponder.cancelOperation(_:)) {
+            guard !search.stringValue.isEmpty else { return false }   // 本来就空 → 让 Esc 去干别的（比如关窗口）
+            search.stringValue = ""
+            searchChanged()
+            return true
+        }
+        if commandSelector == #selector(NSResponder.insertNewline(_:)) {
+            Settings.noteSearch(search.stringValue)
+            search.recentSearches = Settings.recentSearches
+            noteRecentTimer?.invalidate()
+            return true
+        }
+        return false
     }
 }

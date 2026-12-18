@@ -1749,6 +1749,27 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-searchrec") {
+            // 1.11.49 自检：最近搜索只留 5 条、重复提前、Esc 清空
+            let saved = Settings.recentSearches
+            Settings.recentSearches = []
+            for w in ["a", "b", "c", "d", "e", "f"] { Settings.noteSearch(w) }
+            print("记 6 条后剩下：\(Settings.recentSearches)（应为 f,e,d,c,b）· \(Settings.recentSearches == ["f", "e", "d", "c", "b"])")
+            Settings.noteSearch("c")
+            print("再搜 c：\(Settings.recentSearches)（应为 c,f,e,d,b）· \(Settings.recentSearches == ["c", "f", "e", "d", "b"])")
+            Settings.noteSearch("   ")
+            print("记空串不涨：\(Settings.recentSearches.count)（应 5）· \(Settings.recentSearches.count == 5)")
+
+            let p = HistoryPanelController()
+            let after = p.debugEscSearch("#项目A 1920x1080")
+            print("按 Esc 之后搜索框：「\(after)」（应为空）· \(after.isEmpty)")
+            Settings.recentSearches = saved
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-searchq") {
             // 1.11.47 自检：#标签 / 1920x1080 两种写法都认，普通词不受影响
             let parse = [("1920x1080", (1920, 1080)), ("1920×1080", (1920, 1080)),

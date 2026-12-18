@@ -1597,6 +1597,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-histexport") {
+            // 1.11.36 自检：导出带标签清单、文件名加标签前缀
+            func sw5(_ c: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 100, height: 70))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: 100, height: 70).fill(); im.unlockFocus()
+                return im
+            }
+            guard let f1 = History.add(sw5(.systemGreen)), let f2 = History.add(sw5(.systemBlue)) else {
+                print("写入失败"); NSApp.terminate(nil); return
+            }
+            PinRecords.setTags(f1.lastPathComponent, ["项目A", "待整理"])
+            // f2 故意不给标签，验证清单里的占位与「不加前缀」
+
+            let dump = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("snipspot-export-test-\(Int(Date().timeIntervalSince1970))")
+            try? FileManager.default.createDirectory(at: dump, withIntermediateDirectories: true)
+
+            let p5 = HistoryPanelController()
+            let plain = p5.export([f1, f2], to: dump)
+            print("原样导出：\(plain) 张 · 目录里有清单吗：\(FileManager.default.fileExists(atPath: dump.appendingPathComponent("标签清单.txt").path))（应为 false）")
+            print("原名还在：\(FileManager.default.fileExists(atPath: dump.appendingPathComponent(f1.lastPathComponent).path))")
+
+            let dump2 = dump.appendingPathComponent("with-tags")
+            try? FileManager.default.createDirectory(at: dump2, withIntermediateDirectories: true)
+            let n2 = p5.export([f1, f2], to: dump2, manifest: true, tagPrefix: true)
+            let manifestURL = dump2.appendingPathComponent("标签清单.txt")
+            let text = (try? String(contentsOf: manifestURL, encoding: .utf8)) ?? "(没有清单)"
+            print("带清单导出：\(n2) 张（应为 2）")
+            print("前缀文件名：\(FileManager.default.fileExists(atPath: dump2.appendingPathComponent("待整理_项目A_" + f1.lastPathComponent).path))（应为 true）")
+            print("清单内容↓")
+            print(text.trimmingCharacters(in: .whitespacesAndNewlines))
+
+            try? FileManager.default.removeItem(at: dump)
+            for f in [f1, f2] {
+                try? FileManager.default.removeItem(at: f)
+                try? FileManager.default.removeItem(at: History.originalsDirectory.appendingPathComponent(f.lastPathComponent))
+                PinRecords.remove(f.lastPathComponent)
+            }
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-histtags4") {
             // 1.11.35 自检：多标签取交集、chips 重建、「回到全部」清筛选、筛选条件记忆
             func sw4(_ c: NSColor) -> NSImage {

@@ -1,4 +1,5 @@
 import AppKit
+import ImageIO
 
 /// 截屏历史：每次出图都留一份 PNG，最多 100 张、总量不超过 300MB，菜单里可以一键清空。
 enum History {
@@ -31,6 +32,59 @@ enum History {
         try? data.write(to: url)
         prune()
         return url
+    }
+
+    /// 面板里的「重新压缩」：把一张历史图重新编码成 JPEG / HEIC（质量 0.8），省几个 MB
+    /// 返回 (省下的字节, 新文件)；转换失败或没变小返回 nil
+    static func recompress(_ url: URL, toJPEG: Bool) -> (saved: Int64, url: URL)? {
+        let fm = FileManager.default
+        guard let before = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize else { return nil }
+        guard let img = NSImage(contentsOf: url),
+              let cg = img.cgImage(forProposedRect: nil, context: nil, hints: nil) else { return nil }
+
+        let base = url.deletingPathExtension().lastPathComponent
+        let ext = toJPEG ? "jpg" : "heic"
+        var dst = directory.appendingPathComponent("\(base).\(ext)")
+        var i = 1
+        while fm.fileExists(atPath: dst.path), dst.lastPathComponent != url.lastPathComponent {
+            dst = directory.appendingPathComponent("\(base)-\(i).\(ext)")
+            i += 1
+        }
+
+        if toJPEG {
+            let rep = NSBitmapImageRep(cgImage: cg)
+            guard let data = rep.representation(using: .jpeg, properties: [.compressionFactor: 0.8]) else { return nil }
+            guard (try? data.write(to: dst)) != nil else { return nil }
+        } else {
+            guard let dest = CGImageDestinationCreateWithURL(dst as CFURL, "public.heic" as CFString, 1, nil) else {
+                return nil
+            }
+            CGImageDestinationAddImage(dest, cg, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary)
+            guard CGImageDestinationFinalize(dest) else { return nil }
+        }
+
+        guard let after = (try? dst.resourceValues(forKeys: [.fileSizeKey]))?.fileSize, after < before else {
+            try? fm.removeItem(at: dst)
+            return nil
+        }
+        // 原图备份跟着改名，不然会变成孤立备份
+        let backupOld = originalsDirectory.appendingPathComponent(url.lastPathComponent)
+        if fm.fileExists(atPath: backupOld.path) {
+            let backupNew = originalsDirectory.appendingPathComponent(dst.lastPathComponent)
+            try? fm.removeItem(at: backupNew)
+            try? fm.moveItem(at: backupOld, to: backupNew)
+        }
+        // 贴图位置记录跟着新文件名走
+        if let rec = PinRecords.get(url.lastPathComponent) {
+            PinRecords.save(dst.lastPathComponent,
+                            origin: NSPoint(x: rec.x, y: rec.y), shadow: rec.shadow,
+                            size: NSSize(width: rec.w ?? 0, height: rec.h ?? 0),
+                            edited: rec.edited ?? false)
+            PinRecords.remove(url.lastPathComponent)
+        }
+        if dst.lastPathComponent != url.lastPathComponent { try? fm.removeItem(at: url) }
+        Log.write("重新压缩 · \(url.lastPathComponent) → \(dst.lastPathComponent)（\(before) → \(after) 字节）")
+        return (Int64(before) - Int64(after), dst)
     }
 
     /// 从外面拖进来的图片：拷进历史目录（非 PNG 顺手转成 PNG），返回成功张数
@@ -104,9 +158,9 @@ enum History {
 
     static func files() -> [URL] {
         let fm = FileManager.default
-        let list = (try? fm.contentsOfDirectory(at: directory,
-                                                includingPropertiesForKeys: [.contentModificationDateKey])) ?? []
-        return list.filter { $0.pathExtension.lowercased() == "png" }
+        return ((try? fm.contentsOfDirectory(at: directory,
+                                             includingPropertiesForKeys: [.contentModificationDateKey])) ?? [])
+            .filter { ["png", "jpg", "jpeg", "heic"].contains($0.pathExtension.lowercased()) }
             .sorted { a, b in
                 let da = (try? a.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
                 let db = (try? b.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast

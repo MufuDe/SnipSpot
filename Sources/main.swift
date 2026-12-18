@@ -1705,6 +1705,51 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-ocrpick") {
+            // 1.11.41 自检：OCR 模式下「点一下自动识别出来的矩形」也要进识别
+            let w = 400, h = 200
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                       isPlanar: false, colorSpaceName: .deviceRGB,
+                                       bytesPerRow: 0, bitsPerPixel: 0)!
+            rep.size = NSSize(width: w, height: h)
+            let g = NSGraphicsContext(bitmapImageRep: rep)!
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = g
+            NSColor.white.setFill()
+            NSRect(x: 0, y: 0, width: w, height: h).fill()
+            NSGraphicsContext.restoreGraphicsState()
+            let cg = rep.cgImage!
+            let img = NSImage(size: NSSize(width: w, height: h))
+            img.addRepresentation(rep)
+            let shot = ScreenShot(screen: NSScreen.main ?? NSScreen.screens[0], cg: cg,
+                                  image: img, pixelated: img, sampler: nil, scale: 1)
+            let view = OverlayView(shot: shot, controller: CaptureController.shared)
+            view.frame = NSRect(x: 0, y: 0, width: w, height: h)
+            view.ocrOnRelease = true
+
+            var got: [NSRect] = []
+            OverlayView.debugOCRProbe = { got.append($0) }
+
+            let target = NSRect(x: 20, y: 30, width: 120, height: 60)
+            view.debugHoverClick(target)
+            let r0 = got.first
+            print("点选自动识别的矩形：交接 \(got.count) 次（应为 1）· 区域 \(r0.map { "\(Int($0.width))×\(Int($0.height))" } ?? "无")（应为 120×60）")
+            print("选区尺寸 \(Int(view.debugSelRect.width))×\(Int(view.debugSelRect.height))（应为 120×60）· 尺寸相等 \(r0 == target)")
+
+            // 再点第二块：每次点击都要重新交接，不能只认第一次
+            got.removeAll()
+            let target2 = NSRect(x: 200, y: 100, width: 90, height: 40)
+            view.debugHoverClick(target2)
+            print("再点第二块：交接 \(got.count) 次（应为 1）· 区域 \(got.first.map { "\(Int($0.width))×\(Int($0.height))" } ?? "无")（应为 90×40）")
+
+            OverlayView.debugOCRProbe = nil
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-histgroup") {
             // 1.11.39 自检：按日期分节（今天 / 昨天 / 更早）与每节的张数·占用
             func swatch2(_ c: NSColor) -> NSImage {

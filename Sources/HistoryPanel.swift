@@ -416,6 +416,19 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         let hasBackup = FileManager.default.fileExists(atPath: backup.path)
 
         let multi = selected.count > 1
+        // 选中多条时，右键先给「整批」的活儿
+        if !selected.isEmpty {
+            let n = selected.count
+            let export = NSMenuItem(title: n > 1 ? "导出选中的 \(n) 张到文件夹…" : "导出到文件夹…",
+                                    action: #selector(menuExport), keyEquivalent: "")
+            export.target = self
+            menu.addItem(export)
+            let copy = NSMenuItem(title: n > 1 ? "复制选中的 \(n) 张到剪贴板" : "复制图片到剪贴板",
+                                  action: #selector(menuCopy), keyEquivalent: "")
+            copy.target = self
+            menu.addItem(copy)
+            menu.addItem(.separator())
+        }
         if multi {
             let del = NSMenuItem(title: "删除选中的 \(selected.count) 条",
                                  action: #selector(menuDeleteSelected), keyEquivalent: "")
@@ -450,6 +463,89 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         del.representedObject = url
         menu.addItem(del)
         menu.popUp(positioning: nil, at: point, in: view)
+    }
+
+    /// 当前选中的文件（按屏幕顺序）
+    private func selectedFiles() -> [URL] {
+        selected.sorted().compactMap { urls.indices.contains($0) ? urls[$0] : nil }
+    }
+
+    /// 目标目录里重名就加 -1、-2
+    private func uniqueURL(in dir: URL, name: String) -> URL {
+        let fm = FileManager.default
+        var candidate = dir.appendingPathComponent(name)
+        guard fm.fileExists(atPath: candidate.path) else { return candidate }
+        let base = (name as NSString).deletingPathExtension
+        let ext = (name as NSString).pathExtension
+        var i = 1
+        while fm.fileExists(atPath: candidate.path) {
+            let n = ext.isEmpty ? "\(base)-\(i)" : "\(base)-\(i).\(ext)"
+            candidate = dir.appendingPathComponent(n)
+            i += 1
+        }
+        return candidate
+    }
+
+    @objc private func menuExport() {
+        let files = selectedFiles()
+        guard !files.isEmpty else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "导出到这里"
+        panel.message = files.count > 1
+            ? "把这 \(files.count) 张截屏复制到所选文件夹"
+            : "把这 1 张截屏复制到所选文件夹"
+        SaveDir.apply(to: panel,
+                      fallback: FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first)
+        guard panel.runModal() == .OK, let dir = panel.url else { return }
+        let ok = export(files, to: dir)
+        SaveDir.note(dir)
+        Log.write("动作：面板导出 \(ok)/\(files.count) 张 → \(dir.path)")
+        Toast.show(ok == files.count
+                   ? "导出 \(ok) 张到「\(dir.lastPathComponent)」"
+                   : "导出 \(ok) 张，有 \(files.count - ok) 张失败")
+        NSWorkspace.shared.activateFileViewerSelecting([dir])
+    }
+
+    /// 把这几张拷进 dir（重名自动加 -1），返回成功张数
+    @discardableResult
+    func export(_ files: [URL], to dir: URL) -> Int {
+        var ok = 0
+        for src in files {
+            let dst = uniqueURL(in: dir, name: src.lastPathComponent)
+            if (try? FileManager.default.copyItem(at: src, to: dst)) != nil { ok += 1 }
+        }
+        return ok
+    }
+
+    @objc private func menuCopy() {
+        let files = selectedFiles()
+        guard !files.isEmpty else { return }
+        let ok = copyToPasteboard(files)
+        if files.count == 1 {
+            Toast.show(ok ? "图片已复制到剪贴板" : "这张图读不出来了，没能复制")
+        } else {
+            Toast.show(ok ? "已复制 \(files.count) 个文件的引用" : "复制失败")
+        }
+    }
+
+    /// 单张给图像、多张给文件列表
+    @discardableResult
+    func copyToPasteboard(_ files: [URL]) -> Bool {
+        guard !files.isEmpty else { return false }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        if files.count == 1 {
+            guard let img = NSImage(contentsOf: files[0]) else { return false }
+            pb.writeObjects([img])
+            Log.write("动作：面板复制图片 \(files[0].lastPathComponent)")
+            return true
+        }
+        pb.writeObjects(files.map { $0 as NSURL })
+        Log.write("动作：面板复制 \(files.count) 张为文件列表")
+        return true
     }
 
     @objc private func menuDeleteSelected() {

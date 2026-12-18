@@ -1593,6 +1593,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             panel.apply(search: "不可能存在的词")
             print("搜不到时列表为空：\(panel.visibleFiles().isEmpty)")
             panel.apply(search: "")
+            // 导出：同一张导两次，第二次应自动加 -1
+            let outDir = FileManager.default.temporaryDirectory.appendingPathComponent("snipspot-export-test", isDirectory: true)
+            try? FileManager.default.removeItem(at: outDir)
+            try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+            let n1 = panel.export([c], to: outDir)
+            let n2 = panel.export([c], to: outDir)
+            let names = ((try? FileManager.default.contentsOfDirectory(atPath: outDir.path)) ?? []).sorted()
+            print("导出两次：成功 \(n1)+\(n2)，目录里 \(names.count) 个文件（应为 2，第二个带 -1）")
+            print("目录内容：\(names.joined(separator: " | "))")
+            // 复制：多张走文件列表
+            let okCopy = panel.copyToPasteboard([c, b])
+            let types = NSPasteboard.general.types?.map { $0.rawValue } ?? []
+            let urlsOnPasteboard = NSPasteboard.general.readObjects(forClasses: [NSURL.self],
+                                                                   options: nil) as? [URL] ?? []
+            print("复制多张：\(okCopy)，剪贴板文件数 \(urlsOnPasteboard.count)（应为 2），类型含 fileURL：\(types.contains("public.file-url"))")
+            let okOne = panel.copyToPasteboard([c])
+            print("复制单张：\(okOne)，剪贴板有图：\(NSPasteboard.general.canReadObject(forClasses: [NSImage.self], options: nil))")
+            try? FileManager.default.removeItem(at: outDir)
             print("删除单条：\(before) → \(History.count())（应少 1）")
             print("删掉的文件还在：\(FileManager.default.fileExists(atPath: a.path))（应为 false）")
             print("删掉的记录还在：\(PinRecords.get(ka) != nil)（应为 false）")

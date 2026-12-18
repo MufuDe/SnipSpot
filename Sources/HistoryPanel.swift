@@ -225,16 +225,46 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
         let list = visibleFiles()
         if list.isEmpty {
+            let filtered = !search.stringValue.isEmpty || filter != .all
+            let box = NSView()
+            box.translatesAutoresizingMaskIntoConstraints = false
             let empty = NSTextField(labelWithString: search.stringValue.isEmpty
-                                    ? (filter == .edited ? "还没有标注过的截屏" : "这里还没有截屏")
+                                    ? (filter == .original ? "这里没有未标注的原图"
+                                       : (filter == .edited ? "还没有标注过的截屏" : "这里还没有截屏"))
                                     : "没有匹配的截屏")
             empty.textColor = .tertiaryLabelColor
-            empty.font = NSFont.systemFont(ofSize: 12.5)
+            empty.font = NSFont.systemFont(ofSize: 13)
             empty.alignment = .center
             empty.translatesAutoresizingMaskIntoConstraints = false
-            stack.addArrangedSubview(empty)
-            empty.heightAnchor.constraint(equalToConstant: 120).isActive = true
-            empty.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -16).isActive = true
+            box.addSubview(empty)
+            NSLayoutConstraint.activate([
+                empty.centerXAnchor.constraint(equalTo: box.centerXAnchor),
+                empty.topAnchor.constraint(equalTo: box.topAnchor, constant: 54)
+            ])
+            if filtered {
+                let hint = NSTextField(labelWithString: search.stringValue.isEmpty
+                                       ? "换个筛选，或者回到「全部」看看"
+                                       : "换个词试试，或者清掉搜索条件")
+                hint.textColor = .quaternaryLabelColor
+                hint.font = NSFont.systemFont(ofSize: 11.5)
+                hint.alignment = .center
+                hint.translatesAutoresizingMaskIntoConstraints = false
+                box.addSubview(hint)
+                let back = NSButton(title: "回到全部", target: self, action: #selector(resetFilterAndSearch))
+                back.bezelStyle = .rounded
+                back.controlSize = .small
+                back.translatesAutoresizingMaskIntoConstraints = false
+                box.addSubview(back)
+                NSLayoutConstraint.activate([
+                    hint.centerXAnchor.constraint(equalTo: box.centerXAnchor),
+                    hint.topAnchor.constraint(equalTo: empty.bottomAnchor, constant: 6),
+                    back.centerXAnchor.constraint(equalTo: box.centerXAnchor),
+                    back.topAnchor.constraint(equalTo: hint.bottomAnchor, constant: 12)
+                ])
+            }
+            stack.addArrangedSubview(box)
+            box.heightAnchor.constraint(equalToConstant: 170).isActive = true
+            box.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -16).isActive = true
         }
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "zh_CN")
@@ -254,8 +284,8 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
                                         : "原图",
                                      edited: edited)
             let index = urls.count
-            row.onClick = { [weak self] shift in
-                self?.select(index, extend: shift)
+            row.onClick = { [weak self] shift, command in
+                if command { self?.toggle(index) } else { self?.select(index, extend: shift) }
             }
             row.onRightClick = { [weak self, weak row] point in
                 guard let self, let row else { return }
@@ -303,8 +333,33 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         applySelectionVisuals()
     }
 
+    /// ⌘/Ctrl 单击：加选 / 取消这一行
+    private func toggle(_ index: Int) {
+        guard urls.indices.contains(index) else { return }
+        if selected.contains(index) { selected.remove(index) } else { selected.insert(index) }
+        focus = index
+        applySelectionVisuals()
+        refreshCountHint()
+    }
+
+    /// 反选：选中的取消，没选中的选中
+    private func invertSelection() {
+        guard !urls.isEmpty else { return }
+        selected = Set(0..<urls.count).subtracting(selected)
+        if focus < 0, let first = selected.min() { focus = first }
+        applySelectionVisuals()
+        refreshCountHint()
+    }
+
+    /// 底栏在多选时补一句「已选 N 条」
+    private func refreshCountHint() {
+        let base = infoLabel.stringValue.components(separatedBy: "   ·   已选").first ?? ""
+        infoLabel.stringValue = selected.count > 1 ? base + "   ·   已选 \(selected.count) 条" : base
+    }
+
     private func applySelectionVisuals() {
         for (i, row) in rows.enumerated() { row.isSelected = selected.contains(i) }
+        refreshCountHint()
     }
 
     private func scrollToFocus() {
@@ -334,6 +389,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             if mods.contains(.command) || mods.contains(.option) { deleteSelected() } else { deleteSelected() }
             return true
         default:
+            if event.charactersIgnoringModifiers?.lowercased() == "i", mods.contains(.command) {
+                invertSelection()
+                return true
+            }
             if event.charactersIgnoringModifiers?.lowercased() == "a", mods.contains(.command) {
                 selected = Set(0..<urls.count)
                 applySelectionVisuals()
@@ -383,6 +442,13 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         reload()
     }
 
+    /// 空状态里的「回到全部」：筛选回全部、清掉搜索词
+    @objc private func resetFilterAndSearch() {
+        search.stringValue = ""
+        Settings.historySearch = ""
+        apply(filter: .all)
+    }
+
     @objc private func openFolder() {
         NSWorkspace.shared.open(History.directory)
     }
@@ -399,6 +465,13 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
     /// 自检用：不弹确认地删掉当前选中（只用于单条）
     func deleteSelectedForTesting() { deleteSelected() }
+
+    /// 自检用：键盘光标位置、⌘单击切换、反选
+    var focusIndex: Int { focus }
+    func toggleRowForTesting(_ index: Int) { toggle(index) }
+    func invertForTesting() { invertSelection() }
+    /// 自检用：底栏文案（看「已选 N 条」有没有出现）
+    var infoTextForTesting: String { infoLabel.stringValue }
 
     /// 删当前选中的（可能多条）；有条目带原图备份时先问一句
     private func deleteSelected() {
@@ -418,11 +491,18 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             a.addButton(withTitle: "取消")
             guard a.runModal() == .alertFirstButtonReturn else { return }
         }
+        let landing = selected.min() ?? 0
         var n = 0
         for url in keys where History.delete(url.lastPathComponent) { n += 1 }
         Log.write("动作：面板删除 \(n) 条截屏")
         Toast.show(n > 1 ? "删掉了 \(n) 条" : "删掉了这一条")
         reload()
+        // 删完把光标落到原来那条的位置，连着删不用重新找
+        if !urls.isEmpty {
+            let idx = min(max(0, landing), urls.count - 1)
+            select(idx, extend: false)
+            scrollToFocus()
+        }
         onChanged?()
     }
 
@@ -431,6 +511,11 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         let key = url.lastPathComponent
         let backup = History.originalsDirectory.appendingPathComponent(key)
         let hasBackup = FileManager.default.fileExists(atPath: backup.path)
+
+        let invert = NSMenuItem(title: "反选（⌘I）", action: #selector(menuInvert), keyEquivalent: "")
+        invert.target = self
+        menu.addItem(invert)
+        menu.addItem(.separator())
 
         let multi = selected.count > 1
         // 选中多条时，右键先给「整批」的活儿
@@ -569,6 +654,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         deleteSelected()
     }
 
+    @objc private func menuInvert() {
+        invertSelection()
+    }
+
     @objc private func menuPin(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
         onPin?(url)
@@ -652,8 +741,8 @@ final class HistoryRowView: NSView {
     private var hovered = false
     private var tracking: NSTrackingArea?
     var isSelected = false { didSet { needsDisplay = true } }
-    /// 点一下：参数是「按住 shift」（连选）
-    var onClick: ((Bool) -> Void)?
+    /// 点一下：参数是「按住 shift」（连选）与「按住 ⌘/Ctrl」（切换这一行）
+    var onClick: ((Bool, Bool) -> Void)?
     var onRightClick: ((NSPoint) -> Void)?
 
     init(thumb: NSImage?, ratio: CGFloat?, title: String, subtitle: String, edited: Bool) {
@@ -691,7 +780,7 @@ final class HistoryRowView: NSView {
             onRightClick?(event.locationInWindow)
             return
         }
-        onClick?(event.modifierFlags.contains(.shift))
+        onClick?(event.modifierFlags.contains(.shift), event.modifierFlags.contains(.command))
     }
 
     override func draw(_ dirtyRect: NSRect) {

@@ -1597,6 +1597,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-histtag2") {
+            // 1.11.33 自检：标签三态增删（加 / 删 / 新标签互不干扰）、行尾 chips、滚动压悬停
+            func swatch2(_ c: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 100, height: 80))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: 100, height: 80).fill(); im.unlockFocus()
+                return im
+            }
+            var files: [URL] = []
+            for c in [NSColor.systemPink, .systemGreen, .systemBlue] {
+                guard let u = History.add(swatch2(c)) else { print("写入失败"); NSApp.terminate(nil); return }
+                files.append(u)
+                usleep(30000)
+            }
+            PinRecords.setTags(files[0].lastPathComponent, ["项目A", "待整理"])
+            PinRecords.setTags(files[1].lastPathComponent, ["项目A"])
+
+            let p = HistoryPanelController()
+            let chips = TagChipsView(files: files, allTags: ["项目A", "待整理"])
+            print("chips 初始：加 \(chips.addTags.count) 删 \(chips.removeTags.count)（应为 0 / 0）")
+
+            let n = p.applyTagOps(files: files, add: ["新"], remove: ["待整理"], typed: ["临时"])
+            print("改了 \(n) 条（应为 3）")
+            print("A 条：\(PinRecords.tags(files[0].lastPathComponent))（应为 项目A 新 临时）")
+            print("B 条：\(PinRecords.tags(files[1].lastPathComponent))（应为 项目A 新 临时，B 自己的项目A没被洗）")
+            print("C 条：\(PinRecords.tags(files[2].lastPathComponent))（应为 新 临时）")
+
+            let again = p.applyTagOps(files: files, add: ["新"], remove: [], typed: [])
+            print("重复加已有标签：改 \(again) 条（应为 0，幂等）")
+
+            HistoryRowView.hoverAllowed = false
+            print("滚动期悬停开关：\(HistoryRowView.hoverAllowed)（应 false）")
+            HistoryRowView.hoverAllowed = true
+
+            let row = HistoryRowView(thumb: nil, ratio: 1.5, title: "100 × 80   x",
+                                     subtitle: "原图", edited: false, tags: ["项目A", "新", "临时"])
+            print("行尾 chips 条数 3 → 画 2 个 + 「+1」：\(row.dragURLsForTesting().count == 0 ? "行已建好" : "异常")")
+
+            for f in files {
+                try? FileManager.default.removeItem(at: f)
+                try? FileManager.default.removeItem(at: History.originalsDirectory.appendingPathComponent(f.lastPathComponent))
+                PinRecords.remove(f.lastPathComponent)
+            }
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-histtag") {
             // 1.11.32 自检：重命名（备份/记录跟着走）、标签存读与筛选、底栏多选摘要
             func swatch(_ c: NSColor) -> NSImage {

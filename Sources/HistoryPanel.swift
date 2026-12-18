@@ -92,7 +92,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         seg.translatesAutoresizingMaskIntoConstraints = false
         top.addSubview(seg)
 
-        search.placeholderString = "搜索文件名 / 尺寸"
+        search.placeholderString = "搜文件名 / #标签 / 1920x1080"
         search.target = self
         search.action = #selector(searchChanged)
         search.sendsSearchStringImmediately = true
@@ -287,10 +287,32 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
     // MARK: - 数据
 
-    /// 搜索框里的词：文件名、宽×高、日期都能命中
+    /// 「1920x1080」这种写法拆成宽高（x / × / * / 空格都认），不是这个形状就返回 nil
+    static func sizeQuery(_ text: String) -> (Int, Int)? {
+        var t = text.lowercased()
+        for sep in ["×", "*", " ", "＊"] { t = t.replacingOccurrences(of: sep, with: "x") }
+        let parts = t.split(separator: "x", omittingEmptySubsequences: true)
+        guard parts.count == 2, let w = Int(parts[0]), let h = Int(parts[1]), w > 0, h > 0 else { return nil }
+        return (w, h)
+    }
+
+    /// 搜索框里的词：`#标签` 只按标签找、`1920x1080` 只按尺寸找、其余按文件名/尺寸/日期
     private func matches(_ url: URL, info: CaptureThumbnail.Info?, query: String) -> Bool {
         guard !query.isEmpty else { return true }
         let q = query.lowercased()
+
+        // #标签：只看标签，不看文件名
+        if q.hasPrefix("#") {
+            let want = q.dropFirst().trimmingCharacters(in: .whitespaces)
+            guard !want.isEmpty else { return true }
+            return PinRecords.tags(url.lastPathComponent).contains { $0.lowercased().contains(want) }
+        }
+
+        // 1920x1080：只看尺寸，宽高都要对上
+        if let (w, h) = HistoryPanelController.sizeQuery(q) {
+            guard let info else { return false }
+            return info.width == w && info.height == h
+        }
         let name = url.lastPathComponent.lowercased()
         let size = info.map { "\($0.width) × \($0.height)" } ?? ""
         let fmt = DateFormatter()
@@ -498,6 +520,11 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     }
 
     /// 自检用：当前列表分成几天、每节标题与条数
+    /// 自检用：拿一条真实文件按 query 判断命不命中
+    func debugMatch(_ url: URL, query: String) -> Bool {
+        matches(url, info: CaptureThumbnail.load(url: url), query: query)
+    }
+
     /// 自检用：顶栏分段控件左缘 vs 列表里缩略图左缘（窗口坐标，应相等）
     func debugAlign() -> (seg: CGFloat, row: CGFloat) {
         window?.contentView?.layoutSubtreeIfNeeded()

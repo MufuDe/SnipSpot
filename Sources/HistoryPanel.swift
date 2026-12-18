@@ -340,7 +340,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             b.controlSize = .small
             b.font = NSFont.systemFont(ofSize: 11)
             b.bezelStyle = .roundRect
-            b.contentTintColor = .controlAccentColor
+            b.contentTintColor = TagPalette.color(for: t)
             b.identifier = NSUserInterfaceItemIdentifier(t)
             tagChips.addArrangedSubview(b)
         }
@@ -381,6 +381,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
                                 action: #selector(toggleTagFromPicker(_:)), keyEquivalent: "")
             it.target = self
             it.representedObject = t
+            it.image = TagPalette.dot(TagPalette.key(for: t))
             it.state = tagFilters.contains(t) ? .on : .off
             menu.addItem(it)
         }
@@ -1578,25 +1579,38 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         a.addButton(withTitle: "改名")
         a.addButton(withTitle: "取消")
 
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 112))
-        let pop = NSPopUpButton(frame: NSRect(x: 0, y: 84, width: 320, height: 24))
-        for c in counts { pop.addItem(withTitle: "\(c.tag)   （\(c.count) 条）") }
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 150))
+        let pop = NSPopUpButton(frame: NSRect(x: 0, y: 122, width: 320, height: 24))
+        for c in counts {
+            let it = NSMenuItem(title: "\(c.tag)   （\(c.count) 条）", action: nil, keyEquivalent: "")
+            it.image = TagPalette.dot(TagPalette.key(for: c.tag))
+            pop.menu?.addItem(it)
+        }
         box.addSubview(pop)
-        let field = NSTextField(frame: NSRect(x: 0, y: 46, width: 320, height: 22))
+        let field = NSTextField(frame: NSRect(x: 0, y: 90, width: 320, height: 22))
         field.placeholderString = "改成…（留空不改）"
         field.stringValue = counts[0].tag
         box.addSubview(field)
-        let hint = NSTextField(labelWithString: "改成已存在的名字 = 合并过去，不会出现两个近似标签")
+        let colorRow = TagColorRow(tag: counts[0].tag)
+        colorRow.frame = NSRect(x: 0, y: 58, width: 320, height: 24)
+        box.addSubview(colorRow)
+        let hint = NSTextField(labelWithString: "改名改成已存在的名字 = 合并；颜色点一下即改，「自动」按名字哈希固定一个")
         hint.font = NSFont.systemFont(ofSize: 10.5)
         hint.textColor = .secondaryLabelColor
-        hint.frame = NSRect(x: 0, y: 20, width: 320, height: 16)
+        hint.frame = NSRect(x: 0, y: 34, width: 320, height: 16)
         box.addSubview(hint)
+        let hint2 = NSTextField(labelWithString: "列表里的小色块就是这个颜色，深浅色模式各自一套")
+        hint2.font = NSFont.systemFont(ofSize: 10.5)
+        hint2.textColor = .tertiaryLabelColor
+        hint2.frame = NSRect(x: 0, y: 16, width: 320, height: 16)
+        box.addSubview(hint2)
         a.accessoryView = box
 
         // 换选哪个标签，输入框跟着带出原名
         let target = TagPopWatcher()
         target.counts = counts
         target.field = field
+        target.colorRow = colorRow
         pop.target = target
         pop.action = #selector(TagPopWatcher.changed(_:))
         tagWatcher = target
@@ -1607,12 +1621,36 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         let idx = pop.indexOfSelectedItem
         guard counts.indices.contains(idx) else { return }
         let old = counts[idx].tag
-        let n = PinRecords.renameTag(old, to: field.stringValue)
-        if n == 0 { Toast.show("名字没变"); return }
-        Toast.show(field.stringValue == old ? "名字没变" : "「\(old)」→「\(field.stringValue)」，改了 \(n) 条")
+        let newName = field.stringValue.trimmingCharacters(in: .whitespaces)
+        let n = PinRecords.renameTag(old, to: newName)
+
+        // 颜色跟名字走：改了名就把色挪过去（没改就原位更新）
+        let effective = newName.isEmpty ? old : newName
+        switch colorRow.picked {
+        case .none:
+            if effective != old, let c = TagPalette.storedKey(for: old) {
+                TagPalette.setColor(nil, for: old)
+                // 合并到已有标签时，人家自己的颜色优先，别被覆盖
+                if TagPalette.storedKey(for: effective) == nil {
+                    TagPalette.setColor(c, for: effective)
+                }
+            }
+        case .auto:
+            TagPalette.setColor(nil, for: effective)
+        case .key(let k):
+            TagPalette.setColor(k, for: effective)
+        }
+
+        if n > 0 {
+            Toast.show(newName == old ? "颜色已更新" : "「\(old)」→「\(newName)」，改了 \(n) 条")
+        } else if newName == old {
+            Toast.show(colorRow.picked == .none ? "名字没变" : "颜色已更新")
+        } else {
+            Toast.show("没改成功，看看标签名是否为空")
+        }
         if tagFilters.contains(old) {
             tagFilters.remove(old)
-            tagFilters.insert(field.stringValue)
+            tagFilters.insert(effective)
             saveTagFilters()
         }
         reload()
@@ -1781,14 +1819,94 @@ final class FlippedCanvas: NSView {
 
 /// 面板里的一行：缩略图 + 尺寸/时间 + 原图/已标注
 /// 管理标签弹窗里「换了个标签就把原名带进输入框」的小中转
+/// 「管理标签」底部那一行颜色：8 色 + 自动（跟随名字哈希）
+final class TagColorRow: NSView {
+    enum Pick: Equatable {
+        case none
+        case auto
+        case key(String)
+    }
+
+    private var selected: String?      // 当前存下来的色，nil = 自动
+    private var buttons: [String: NSButton] = [:]
+    private let autoButton = NSButton()
+    private(set) var picked: Pick = .none
+
+    init(tag: String) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 320, height: 24))
+        selected = TagPalette.storedKey(for: tag)
+        let label = NSTextField(labelWithString: "颜色")
+        label.font = NSFont.systemFont(ofSize: 11)
+        label.textColor = .secondaryLabelColor
+        label.frame = NSRect(x: 0, y: 4, width: 30, height: 16)
+        addSubview(label)
+
+        for (i, key) in TagPalette.keys.enumerated() {
+            let b = NSButton()
+            b.isBordered = false
+            b.bezelStyle = .shadowlessSquare
+            b.setButtonType(.momentaryPushIn)
+            b.tag = i
+            b.frame = NSRect(x: 32 + CGFloat(i) * 30, y: 3, width: 18, height: 18)
+            b.target = self
+            b.action = #selector(tapColor(_:))
+            b.toolTip = TagPalette.name(key)
+            addSubview(b)
+            buttons[key] = b
+        }
+        autoButton.title = "自动"
+        autoButton.isBordered = false
+        autoButton.font = NSFont.systemFont(ofSize: 11)
+        autoButton.frame = NSRect(x: 32 + CGFloat(TagPalette.keys.count) * 30, y: 2, width: 40, height: 20)
+        autoButton.target = self
+        autoButton.action = #selector(tapAuto(_:))
+        addSubview(autoButton)
+        repaint()
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// 换选中的标签时把它的色带出来，并清掉「要不要改」的标记
+    func load(tag: String) {
+        selected = TagPalette.storedKey(for: tag)
+        picked = .none
+        repaint()
+    }
+
+    @objc private func tapColor(_ sender: NSButton) {
+        guard TagPalette.keys.indices.contains(sender.tag) else { return }
+        let key = TagPalette.keys[sender.tag]
+        selected = key
+        picked = .key(key)
+        repaint()
+    }
+
+    @objc private func tapAuto(_ sender: NSButton) {
+        selected = nil
+        picked = .auto
+        repaint()
+    }
+
+    private func repaint() {
+        for (key, b) in buttons {
+            b.image = TagPalette.swatch(key, checked: selected == key)
+        }
+        autoButton.contentTintColor = selected == nil ? .labelColor : .tertiaryLabelColor
+        autoButton.font = NSFont.systemFont(ofSize: 11,
+                                            weight: selected == nil ? .semibold : .regular)
+    }
+}
+
 final class TagPopWatcher: NSObject {
     var counts: [(tag: String, count: Int)] = []
     weak var field: NSTextField?
+    weak var colorRow: TagColorRow?
 
     @objc func changed(_ sender: NSPopUpButton) {
         let i = sender.indexOfSelectedItem
         guard counts.indices.contains(i) else { return }
         field?.stringValue = counts[i].tag
+        colorRow?.load(tag: counts[i].tag)
     }
 }
 
@@ -2045,14 +2163,17 @@ final class HistoryRowView: NSView, NSDraggingSource {
             var labels = shown
             if tags.count > 2 { labels.append("+\(tags.count - 2)") }
             for text in labels.reversed() {
+                // 标签用自己那一色；「+N」这种计数保持中性灰
+                let isTag = shown.contains(text)
+                let tint = isTag ? TagPalette.color(for: text) : NSColor.secondaryLabelColor
                 let attrs: [NSAttributedString.Key: Any] = [
                     .font: NSFont.systemFont(ofSize: 10, weight: .medium),
-                    .foregroundColor: NSColor.secondaryLabelColor
+                    .foregroundColor: tint
                 ]
                 let w = (text as NSString).size(withAttributes: attrs).width + 12
                 let chip = NSRect(x: x - w, y: 34, width: w, height: 16)
                 if chip.minX < box.maxX + 60 { break }
-                NSColor.labelColor.withAlphaComponent(0.10).setFill()
+                tint.withAlphaComponent(0.16).setFill()
                 NSBezierPath(roundedRect: chip, xRadius: 8, yRadius: 8).fill()
                 (text as NSString).draw(at: NSPoint(x: chip.minX + 6, y: chip.minY + 3), withAttributes: attrs)
                 x = chip.minX - 5

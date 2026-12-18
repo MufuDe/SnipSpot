@@ -140,6 +140,12 @@ enum Settings {
     }
 
     /// 多标签筛选（取交集），关面板再开还在
+    /// 标签配色：tag -> 调色板 key（blue/green/…）；没记就按名字哈希取一个固定的
+    static var tagColors: [String: String] {
+        get { (UserDefaults.standard.dictionary(forKey: "tagColors") as? [String: String]) ?? [:] }
+        set { UserDefaults.standard.set(newValue, forKey: "tagColors") }
+    }
+
     static var historyTags: [String] {
         get { UserDefaults.standard.stringArray(forKey: "historyTags") ?? [] }
         set { UserDefaults.standard.set(newValue, forKey: "historyTags") }

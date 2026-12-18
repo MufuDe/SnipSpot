@@ -1705,6 +1705,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-tagchip") {
+            // 1.11.43 自检：行尾标签色块真的用上了标签自己的颜色（离屏画一遍再取色）
+            let w = 460, h = 64
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                       isPlanar: false, colorSpaceName: .deviceRGB,
+                                       bytesPerRow: 0, bitsPerPixel: 0)!
+            rep.size = NSSize(width: w, height: h)
+            let row = HistoryRowView(thumb: nil, ratio: 1.6,
+                                     title: "2232 × 1080   12-18 10:31:27",
+                                     subtitle: "原图", edited: false, tags: ["需求文档"])
+            row.frame = NSRect(x: 0, y: 0, width: w, height: h)
+            let gc = NSGraphicsContext(bitmapImageRep: rep)!
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = gc
+            NSColor.windowBackgroundColor.setFill()
+            NSRect(x: 0, y: 0, width: w, height: h).fill()
+            row.draw(NSRect(x: 0, y: 0, width: w, height: h))
+            NSGraphicsContext.restoreGraphicsState()
+
+            // 在行尾 chip 那条带子上找最"有颜色"的像素
+            var best: (Int, Int, Int, Int) = (0, 0, 0, 0)   // r,g,b,饱和度
+            var at = (0, 0)
+            for y in 0..<h {
+                for x in 0..<w {
+                    guard let c = rep.colorAt(x: x, y: y) else { continue }
+                    let r = Int(c.redComponent * 255), g = Int(c.greenComponent * 255), b = Int(c.blueComponent * 255)
+                    let mx = max(r, max(g, b)), mn = min(r, min(g, b))
+                    if mx - mn > best.3 { best = (r, g, b, mx - mn); at = (x, y) }
+                }
+            }
+            print("最浓的像素位置 \(at.0),\(at.1)（位图坐标）")
+            let expected = TagPalette.color(for: "需求文档").usingColorSpace(.sRGB)!
+            let er = Int(expected.redComponent * 255), eg = Int(expected.greenComponent * 255),
+                eb = Int(expected.blueComponent * 255)
+            print("行尾最浓的色：\(best.0),\(best.1),\(best.2)（饱和差 \(best.3)）")
+            print("标签「需求文档」应得的色：\(TagPalette.key(for: "需求文档")) = \(er),\(eg),\(eb)")
+            print("是否同一个色相：\(best.3 > 25)")
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
+        if CommandLine.arguments.contains("--test-tagcolor") {
+            // 1.11.43 自检：标签配色（自动色稳定、手动色可存可清、改名搬色）
+            let saved = Settings.tagColors
+            Settings.tagColors = [:]
+
+            let t1 = TagPalette.key(for: "需求文档")
+            let t2 = TagPalette.key(for: "需求文档")
+            print("自动色稳定：\(t1) / \(t2)（应相同）｜是合法色 \(TagPalette.entry(t1) != nil)")
+
+            var seen = Set<String>()
+            for name in ["项目A", "项目B", "待跟进", "紧急", "设计稿", "参考", "bug", "归档"] {
+                seen.insert(TagPalette.key(for: name))
+            }
+            print("8 个标签分布到 \(seen.count) 种颜色（应 > 1）：\(seen.sorted().joined(separator: ","))")
+
+            TagPalette.setColor("red", for: "需求文档")
+            print("手动指定 → \(TagPalette.describe("需求文档"))（应为 red）· 存下来 \(TagPalette.storedKey(for: "需求文档") ?? "无")")
+
+            TagPalette.setColor(nil, for: "需求文档")
+            let back = TagPalette.key(for: "需求文档")
+            print("清掉手动色 → 回到自动 \(back)（应与 \(t1) 相同）· 存的记录 \(TagPalette.storedKey(for: "需求文档") ?? "无")")
+
+            TagPalette.setColor("purple", for: "旧名字")
+            TagPalette.setColor("purple", for: "新名字")
+            TagPalette.setColor(nil, for: "旧名字")
+            print("改名搬色：新名字 \(TagPalette.describe("新名字"))（应为 purple）· 旧名字已清 \(TagPalette.storedKey(for: "旧名字") == nil)")
+
+            Settings.tagColors = saved
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-daypdf") {
             // 1.11.42 自检：按天导出 PDF（一天一个、每页一张图）与整天打包 zip
             func block2(_ c: NSColor, _ w: Int, _ h: Int) -> NSImage {

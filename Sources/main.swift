@@ -1597,6 +1597,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-histsel") {
+            // 1.11.28 自检：删完光标落在原位置、⌘单击切换、反选、底栏「已选 N 条」
+            func swatch(_ c: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 120, height: 90))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: 120, height: 90).fill(); im.unlockFocus()
+                return im
+            }
+            var keys: [String] = []
+            for c in [NSColor.systemTeal, .systemRed, .systemBlue] {
+                guard let u = History.add(swatch(c)) else { print("历史写入失败"); NSApp.terminate(nil); return }
+                keys.append(u.lastPathComponent)
+                usleep(15000)
+            }
+            Settings.historyFilter = 0
+            Settings.historySearch = ""
+            let p = HistoryPanelController()
+            p.apply(filter: .all)
+            p.apply(search: "")
+            let total = p.visibleFiles().count
+            // 就选倒数第二条（确保后面还有一条可以「落到」）
+            let start = max(0, total - 2)
+            p.selectRow(start, extend: false)
+            print("选中第 \(start) 行：\(p.selectedURLs().count) 条（应为 1）")
+            p.deleteSelectedForTesting()
+            print("删完后光标位=\(p.focusIndex)（应为 \(min(start, total - 2))）· 选中 \(p.selectedURLs().count) 条（应为 1）")
+            // ⌘单击：先取消这一行 → 0 条；再点回来 → 1 条
+            p.toggleRowForTesting(p.focusIndex)
+            print("⌘单击再点一次（取消）：\(p.selectedURLs().count) 条（应为 0）")
+            p.toggleRowForTesting(p.focusIndex)
+            print("⌘单击点回来：\(p.selectedURLs().count) 条（应为 1）")
+            p.invertForTesting()
+            print("反选：\(p.selectedURLs().count) 条（应为 \(max(0, p.visibleFiles().count - 1))）")
+            p.selectRow(0, extend: false)
+            p.toggleRowForTesting(1)
+            print("多选后底栏：\(p.infoTextForTesting)")
+            for k in Set(keys) {
+                try? FileManager.default.removeItem(at: History.directory.appendingPathComponent(k))
+                try? FileManager.default.removeItem(at: History.originalsDirectory.appendingPathComponent(k))
+                PinRecords.remove(k)
+            }
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
         if CommandLine.arguments.contains("--test-histpanel") {
             // 1.11.24 自检：历史面板的筛选 / 删单条 / 孤立备份识别
             func swatch(_ color: NSColor) -> NSImage {

@@ -1749,6 +1749,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-panelalign") {
+            // 1.11.46 自检：顶栏分段控件和列表里缩略图的左缘要对齐
+            let p = HistoryPanelController()
+            p.showWindow(nil)
+            p.window?.setFrame(NSRect(x: 200, y: 200, width: 560, height: 620), display: true)
+            let a = p.debugAlign()
+            print("顶栏左缘 \(a.seg) · 列表缩略图左缘 \(a.row) · 差 \(a.row - a.seg)（应 0.0）")
+            print("对齐：\(abs(a.row - a.seg) < 0.01)")
+            p.window?.close()
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-chipdark") {
             // 1.11.45 自检：深色外观下标签块的底要更浓（16% → 26%），否则深色面板上糊成一片
             let oldApp = NSApp.appearance

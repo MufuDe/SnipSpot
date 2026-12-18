@@ -254,7 +254,8 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             tagRow.heightAnchor.constraint(equalToConstant: 20),
 
             scroll.topAnchor.constraint(equalTo: tagRow.bottomAnchor, constant: 6),
-            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
+            // 行里缩略图固定从 12 起画；offset 2 + 12 = 14，正好压在顶栏分段控件的左缘上
+            scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 2),
             scroll.trailingAnchor.constraint(equalTo: rail.leadingAnchor, constant: -2),
             scroll.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -8),
 
@@ -497,6 +498,14 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     }
 
     /// 自检用：当前列表分成几天、每节标题与条数
+    /// 自检用：顶栏分段控件左缘 vs 列表里缩略图左缘（窗口坐标，应相等）
+    func debugAlign() -> (seg: CGFloat, row: CGFloat) {
+        window?.contentView?.layoutSubtreeIfNeeded()
+        let segX = seg.convert(seg.bounds, to: nil).minX
+        let rowX = scroll.convert(scroll.bounds, to: nil).minX + 12
+        return (segX, rowX)
+    }
+
     func debugDayGroups() -> [String] {
         dayGroups(visibleFiles()).map { "\($0.title)｜\($0.count) 张｜\(Self.bytesText($0.bytes))" }
     }

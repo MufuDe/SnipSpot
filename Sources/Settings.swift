@@ -133,6 +133,12 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "historyLastPruneCount") }
     }
 
+    /// 历史面板上次停在的滚动位置（重新打开时还原）
+    static var historyScrollY: Double {
+        get { UserDefaults.standard.double(forKey: "historyScrollY") }
+        set { UserDefaults.standard.set(newValue, forKey: "historyScrollY") }
+    }
+
     /// 多标签筛选（取交集），关面板再开还在
     static var historyTags: [String] {
         get { UserDefaults.standard.stringArray(forKey: "historyTags") ?? [] }

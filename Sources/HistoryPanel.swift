@@ -155,6 +155,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             guard let self else { return }
             NSWorkspace.shared.open(History.directory)
         }
+        canvas.onScroll = { [weak self] in self?.beginScrolling() }
         scroll.documentView = canvas
         content.addSubview(scroll)
 
@@ -402,7 +403,8 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
                                      subtitle: edited
                                         ? (hasBackup ? "已标注 · 有原图备份" : "已标注")
                                         : "原图",
-                                     edited: edited)
+                                     edited: edited,
+                                     tags: PinRecords.tags(url.lastPathComponent))
             let index = urls.count
             row.onClick = { [weak self] shift, command in
                 if command { self?.toggle(index) } else { self?.select(index, extend: shift) }
@@ -508,6 +510,22 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         previewPanel?.orderOut(nil)
     }
 
+    /// 滚动期间：不给悬停高亮、弹着的预览收起来；停手 0.35s 恢复
+    private var scrollSettle: DispatchWorkItem?
+
+    private func beginScrolling() {
+        HistoryRowView.hoverAllowed = false
+        rows.forEach { $0.needsDisplay = true }
+        hidePreview()
+        scrollSettle?.cancel()
+        let w = DispatchWorkItem { [weak self] in
+            HistoryRowView.hoverAllowed = true
+            self?.rows.forEach { $0.needsDisplay = true }
+        }
+        scrollSettle = w
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: w)
+    }
+
     // MARK: - 选择与键盘
 
     private func select(_ index: Int, extend: Bool) {
@@ -520,6 +538,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         }
         focus = index
         applySelectionVisuals()
+        refreshCountHint()
     }
 
     /// ⌘/Ctrl 单击：加选 / 取消这一行
@@ -964,28 +983,44 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         onChanged?()
     }
 
-    /// 打标签：逗号分隔，整批覆盖
+    /// 打标签：已有标签点一下「+」加、「−」删，新标签写在输入框（1.11.33 起不再整批覆盖）
     @objc private func menuTag() {
         let files = selectedFiles()
         guard !files.isEmpty else { return }
+        let chips = TagChipsView(files: files, allTags: PinRecords.allTags())
         let a = NSAlert()
         a.messageText = files.count > 1 ? "给这 \(files.count) 条打标签" : "给这条打标签"
-        a.informativeText = "多个标签用逗号隔开，会覆盖原来的标签；留空就清掉。"
+        a.informativeText = "已有标签：点一下变＋（加到全部）、再点变−（从全部删掉）；新标签写在下面。不动就不变。"
         a.addButton(withTitle: "保存")
         a.addButton(withTitle: "取消")
-        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 22))
-        field.placeholderString = "项目A, 待整理"
-        field.stringValue = PinRecords.tags(files[0].lastPathComponent).joined(separator: ", ")
-        a.accessoryView = field
-        a.window.makeFirstResponder(field)
+        a.accessoryView = chips
+        a.window.makeFirstResponder(chips.field)
         guard a.runModal() == .alertFirstButtonReturn else { return }
-        let tags = field.stringValue
-            .split(whereSeparator: { $0 == "," || $0 == "，" })
-            .map { String($0) }
-        for url in files { PinRecords.setTags(url.lastPathComponent, tags) }
-        Toast.show(tags.isEmpty ? "标签已清掉" : "标签：\(tags.joined(separator: " / "))")
+        let n = applyTagOps(files: files, add: chips.addTags, remove: chips.removeTags,
+                            typed: chips.typedTags)
+        Toast.show(n == 0 ? "标签没变" : "标签已更新")
         reload()
         onChanged?()
+    }
+
+    /// 标签增删：先算每条自己的旧集合，再加 / 再减，互不影响
+    @discardableResult
+    func applyTagOps(files: [URL], add: Set<String>, remove: Set<String>, typed: [String]) -> Int {
+        var n = 0
+        let adds = add.union(typed)
+        for url in files {
+            let name = url.lastPathComponent
+            let before = PinRecords.tags(name)
+            var set = Set(before)
+            set.formUnion(adds)
+            set.subtract(remove)
+            let after = Array(set)
+            if Set(before) != set {
+                PinRecords.setTags(name, after)
+                n += 1
+            }
+        }
+        return n
     }
 
     @objc private func menuCopyPath(_ sender: NSMenuItem) {
@@ -1085,6 +1120,13 @@ final class FlippedCanvas: NSView {
     var onDropFiles: (([URL]) -> Int)?
     /// 双击空白处（行自己会吃掉点击，所以只有空白区会走到这儿）
     var onEmptyDoubleClick: (() -> Void)?
+    /// 正在滚（滚轮 / 触控板），用来压掉悬停高亮——不然行从指针底下经过会被照出一道蓝，看着像被选中了
+    var onScroll: (() -> Void)?
+
+    override func scrollWheel(with event: NSEvent) {
+        onScroll?()
+        super.scrollWheel(with: event)
+    }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -1122,6 +1164,89 @@ final class FlippedCanvas: NSView {
 }
 
 /// 面板里的一行：缩略图 + 尺寸/时间 + 原图/已标注
+/// 标签编辑面板：每个已有标签一个按钮，三态循环「不动 → 加 → 删」
+final class TagChipsView: NSView {
+
+    private enum Mode: Int { case idle = 0, add = 1, remove = 2 }
+
+    private let perFile: [Set<String>]
+    private let names: [String]
+    private var modes: [String: Mode] = [:]
+    private var buttons: [String: NSButton] = [:]
+    let field = NSTextField()
+
+    var addTags: Set<String> { Set(modes.filter { $0.value == .add }.keys) }
+    var removeTags: Set<String> { Set(modes.filter { $0.value == .remove }.keys) }
+    var typedTags: [String] {
+        field.stringValue.split(whereSeparator: { $0 == "," || $0 == "，" || $0 == " " })
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+    }
+
+    init(files: [URL], allTags: [String]) {
+        perFile = files.map { Set(PinRecords.tags($0.lastPathComponent)) }
+        names = allTags
+        super.init(frame: NSRect(x: 0, y: 0, width: 348, height: 34))
+
+        var y: CGFloat = 0
+        var col = 0
+        for (i, tag) in allTags.prefix(12).enumerated() {
+            if col == 0 { y = CGFloat(i / 3) * 26 }
+            let b = NSButton(title: "", target: self, action: #selector(tap(_:)))
+            b.bezelStyle = .rounded
+            b.setButtonType(.momentaryPushIn)
+            b.tag = i
+            b.frame = NSRect(x: CGFloat(col) * 116, y: y, width: 110, height: 24)
+            b.font = NSFont.systemFont(ofSize: 11.5)
+            addSubview(b)
+            buttons[tag] = b
+            col = (col + 1) % 3
+            paint(tag)
+        }
+        let rows = CGFloat((min(allTags.count, 12) + 2) / 3)
+        let top = max(0, rows) * 26
+        field.frame = NSRect(x: 0, y: top + 4, width: 348, height: 22)
+        field.placeholderString = "新标签，逗号分隔（如 项目B, 待跟进）"
+        addSubview(field)
+        frame = NSRect(x: 0, y: 0, width: 348, height: top + 30)
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    /// 三态：全员已有 → 点一次变「删」；部分有 / 都没有 → 点一次变「加」
+    @objc private func tap(_ sender: NSButton) {
+        guard names.indices.contains(sender.tag) else { return }
+        let tag = names[sender.tag]
+        let cur = modes[tag] ?? .idle
+        let allHave = perFile.allSatisfy { $0.contains(tag) }
+        switch cur {
+        case .idle: modes[tag] = allHave ? .remove : .add
+        case .add: modes[tag] = .idle
+        case .remove: modes[tag] = .idle
+        }
+        paint(tag)
+    }
+
+    private func paint(_ tag: String) {
+        guard let b = buttons[tag] else { return }
+        let mode = modes[tag] ?? .idle
+        let allHave = perFile.allSatisfy { $0.contains(tag) }
+        let someHave = perFile.contains { $0.contains(tag) }
+        switch mode {
+        case .add:
+            b.title = "＋ " + tag
+            b.contentTintColor = .systemGreen
+        case .remove:
+            b.title = "− " + tag
+            b.contentTintColor = .systemRed
+        case .idle:
+            if allHave { b.title = "✓ " + tag; b.contentTintColor = .labelColor }
+            else if someHave { b.title = "± " + tag; b.contentTintColor = .secondaryLabelColor }
+            else { b.title = tag; b.contentTintColor = .tertiaryLabelColor }
+        }
+    }
+}
+
 final class HistoryRowView: NSView, NSDraggingSource {
 
     private let thumb: NSImage?
@@ -1130,6 +1255,10 @@ final class HistoryRowView: NSView, NSDraggingSource {
     private let subtitle: String
     private let edited: Bool
     private var hovered = false
+    /// 滚动期间不做悬停高亮（全局开关，滚动结束由面板恢复）
+    static var hoverAllowed = true
+    /// 行尾的标签小色块
+    private let tags: [String]
     private var tracking: NSTrackingArea?
     var isSelected = false { didSet { needsDisplay = true } }
     /// 点一下：参数是「按住 shift」（连选）与「按住 ⌘/Ctrl」（切换这一行）
@@ -1140,12 +1269,14 @@ final class HistoryRowView: NSView, NSDraggingSource {
     private var downAt: NSPoint = .zero
     private var draggingSession: NSDraggingSession?
 
-    init(thumb: NSImage?, ratio: CGFloat?, title: String, subtitle: String, edited: Bool) {
+    init(thumb: NSImage?, ratio: CGFloat?, title: String, subtitle: String, edited: Bool,
+         tags: [String] = []) {
         self.thumb = thumb
         self.ratio = ratio
         self.title = title
         self.subtitle = subtitle
         self.edited = edited
+        self.tags = tags
         super.init(frame: NSRect(x: 0, y: 0, width: 420, height: 64))
     }
 
@@ -1191,7 +1322,19 @@ final class HistoryRowView: NSView, NSDraggingSource {
             return
         }
         downAt = event.locationInWindow
-        onClick?(event.modifierFlags.contains(.shift), event.modifierFlags.contains(.command))
+        pendingClick = (event.modifierFlags.contains(.shift), event.modifierFlags.contains(.command))
+    }
+
+    private var pendingClick: (Bool, Bool)?
+
+    /// 抬手时位移还在 4pt 内才算「点了一下」：滚动、拖出去都不会顺带改选中
+    override func mouseUp(with event: NSEvent) {
+        defer { pendingClick = nil }
+        guard draggingSession == nil, let pending = pendingClick else { return }
+        let dx = event.locationInWindow.x - downAt.x
+        let dy = event.locationInWindow.y - downAt.y
+        guard dx * dx + dy * dy <= 16 else { return }
+        onClick?(pending.0, pending.1)
     }
 
     /// 拖出阈值 4pt 才开始拖，免得手抖把「点一下」变成「拖出去」
@@ -1234,8 +1377,8 @@ final class HistoryRowView: NSView, NSDraggingSource {
         if isSelected {
             NSColor.controlAccentColor.withAlphaComponent(0.55).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6).fill()
-        } else if hovered {
-            NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
+        } else if hovered && HistoryRowView.hoverAllowed {
+            NSColor.labelColor.withAlphaComponent(0.07).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6).fill()
         }
         let box = NSRect(x: 12, y: 10, width: 76, height: 44)
@@ -1267,5 +1410,25 @@ final class HistoryRowView: NSView, NSDraggingSource {
         (title as NSString).draw(at: NSPoint(x: box.maxX + 12, y: 14), withAttributes: titleAttrs)
         let sub = (edited ? "✎ " : "") + subtitle
         (sub as NSString).draw(at: NSPoint(x: box.maxX + 12, y: 36), withAttributes: subAttrs)
+
+        if !tags.isEmpty {
+            var x = bounds.maxX - 12
+            let shown = Array(tags.prefix(2))
+            var labels = shown
+            if tags.count > 2 { labels.append("+\(tags.count - 2)") }
+            for text in labels.reversed() {
+                let attrs: [NSAttributedString.Key: Any] = [
+                    .font: NSFont.systemFont(ofSize: 10, weight: .medium),
+                    .foregroundColor: NSColor.secondaryLabelColor
+                ]
+                let w = (text as NSString).size(withAttributes: attrs).width + 12
+                let chip = NSRect(x: x - w, y: 34, width: w, height: 16)
+                if chip.minX < box.maxX + 60 { break }
+                NSColor.labelColor.withAlphaComponent(0.10).setFill()
+                NSBezierPath(roundedRect: chip, xRadius: 8, yRadius: 8).fill()
+                (text as NSString).draw(at: NSPoint(x: chip.minX + 6, y: chip.minY + 3), withAttributes: attrs)
+                x = chip.minX - 5
+            }
+        }
     }
 }

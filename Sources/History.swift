@@ -4,14 +4,16 @@ import ImageIO
 /// 截屏历史：每次出图都留一份 PNG，最多 100 张、总量不超过 300MB，菜单里可以一键清空。
 enum History {
 
-    static let maxCount = 100
+    /// 条数上限：设置里可改（默认 100）
+    static var maxCount: Int { Settings.historyMaxCount }
     /// 按容量兜底：长截图单张能到十几 MB，只按张数限制会越攒越大
     /// 想临时改上限可用环境变量 SNIPSPOT_HISTORY_MAX_MB（也方便测试裁剪逻辑）
     static var maxBytes: Int64 {
         if let s = ProcessInfo.processInfo.environment["SNIPSPOT_HISTORY_MAX_MB"], let v = Int64(s), v > 0 {
             return v * 1024 * 1024
         }
-        return 300 * 1024 * 1024
+        let mb = Settings.historyMaxMB
+        return mb <= 0 ? Int64.max : Int64(mb) * 1024 * 1024
     }
 
     static var directory: URL {
@@ -294,26 +296,56 @@ enum History {
     }
 
     /// 新→旧排序，先按张数裁，再按总容量从最旧的开始删
-    static func prune() {
-        let fm = FileManager.default
-        var list = files()
-        if list.count > maxCount {
-            for url in list.dropFirst(maxCount) { try? fm.removeItem(at: url) }
-            list = Array(list.prefix(maxCount))
-            PinRecords.prune(existing: Set(list.map { $0.lastPathComponent }))
+    /// 按当前规则算出「该删哪些」（不改磁盘）：从最旧开始，条数 / 天数 / 大小三道闸
+    static func prunePlan() -> (urls: [URL], bytes: Int64) {
+        let list = files()                       // 新 → 旧
+        let protect = Settings.historyProtectTagged
+        func locked(_ url: URL) -> Bool {
+            protect && !PinRecords.tags(url.lastPathComponent).isEmpty
         }
-        var total: Int64 = 0
-        for url in list {
-            total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        var doomed: [URL] = []
+        var kept = list
+
+        let keepDays = Settings.historyKeepDays
+        if keepDays > 0 {
+            let cutoff = Date().addingTimeInterval(-Double(keepDays) * 86400)
+            for url in list.reversed() where !locked(url) {
+                let d = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? Date()
+                if d < cutoff {
+                    doomed.append(url)
+                    kept.removeAll { $0 == url }
+                }
+            }
         }
-        guard total > maxBytes else { return }
-        for url in list.reversed() {          // 从最旧删起
-            guard total > maxBytes else { break }
-            let size = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
-            if (try? fm.removeItem(at: url)) != nil { total -= size }
+
+        while kept.count > maxCount {
+            guard let victim = kept.last(where: { !locked($0) }) else { break }
+            doomed.append(victim)
+            kept.removeAll { $0 == victim }
         }
+
+        var total: Int64 = kept.reduce(0) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+        let limit = maxBytes
+        while total > limit {
+            guard let victim = kept.last(where: { !locked($0) }) else { break }
+            total -= Int64((try? victim.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            doomed.append(victim)
+            kept.removeAll { $0 == victim }
+        }
+
+        let bytes = doomed.reduce(Int64(0)) { $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+        return (doomed, bytes)
+    }
+
+    /// 执行一次裁剪（用的是同一份计划，所以「预览会删 7 张」就是真删 7 张）
+    @discardableResult
+    static func prune() -> Int {
+        let plan = prunePlan()
+        for url in plan.urls { delete(url.lastPathComponent) }
         let alive = Set(files().map { $0.lastPathComponent })
         PinRecords.prune(existing: alive)
         pruneOriginals(existing: alive)
+        return plan.urls.count
     }
 }

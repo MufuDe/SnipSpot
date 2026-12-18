@@ -29,6 +29,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     private let stack = NSStackView()
     /// 滚动区里的容器：AppKit 的 StackView 不是 flipped，直接当 documentView 会从下往上排
     private let canvas = FlippedCanvas()
+    private let sortPop = NSPopUpButton(frame: .zero, pullsDown: false)
     private let orphanLabel = NSTextField(labelWithString: "")
     private var orphanButton: NSButton!
 
@@ -132,6 +133,16 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
         let bottom = NSView()
         bottom.translatesAutoresizingMaskIntoConstraints = false
+
+        sortPop.addItems(withTitles: ["时间 新→旧", "时间 旧→新", "大小 大→小", "大小 小→大", "名称"])
+        sortPop.selectItem(at: Settings.historySort)
+        sortPop.controlSize = .small
+        sortPop.font = NSFont.systemFont(ofSize: 11)
+        sortPop.target = self
+        sortPop.action = #selector(sortChanged)
+        sortPop.translatesAutoresizingMaskIntoConstraints = false
+        bottom.addSubview(sortPop)
+
         infoLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
         infoLabel.textColor = .secondaryLabelColor
         infoLabel.translatesAutoresizingMaskIntoConstraints = false
@@ -174,7 +185,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             bottom.heightAnchor.constraint(equalToConstant: 26),
             bottom.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
 
-            infoLabel.leadingAnchor.constraint(equalTo: bottom.leadingAnchor),
+            sortPop.leadingAnchor.constraint(equalTo: bottom.leadingAnchor),
+            sortPop.centerYAnchor.constraint(equalTo: bottom.centerYAnchor),
+            sortPop.widthAnchor.constraint(equalToConstant: 118),
+            infoLabel.leadingAnchor.constraint(equalTo: sortPop.trailingAnchor, constant: 10),
             infoLabel.centerYAnchor.constraint(equalTo: bottom.centerYAnchor),
             orphanLabel.leadingAnchor.constraint(equalTo: infoLabel.trailingAnchor, constant: 14),
             orphanLabel.centerYAnchor.constraint(equalTo: bottom.centerYAnchor),
@@ -211,8 +225,27 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         case .original: list = all.filter { PinRecords.get($0.lastPathComponent)?.edited != true }
         case .edited: list = all.filter { PinRecords.get($0.lastPathComponent)?.edited == true }
         }
-        guard !q.isEmpty else { return list }
-        return list.filter { matches($0, info: CaptureThumbnail.load(url: $0), query: q) }
+        if !q.isEmpty {
+            list = list.filter { matches($0, info: CaptureThumbnail.load(url: $0), query: q) }
+        }
+        return sortFiles(list)
+    }
+
+    /// 按当前排序偏好排（History.files() 默认是时间新→旧）
+    private func sortFiles(_ list: [URL]) -> [URL] {
+        func mtime(_ u: URL) -> Date {
+            (try? u.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+        }
+        func bytes(_ u: URL) -> Int64 {
+            Int64((try? u.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        switch Settings.historySort {
+        case 1: return list.sorted { mtime($0) < mtime($1) }
+        case 2: return list.sorted { bytes($0) > bytes($1) }
+        case 3: return list.sorted { bytes($0) < bytes($1) }
+        case 4: return list.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        default: return list.sorted { mtime($0) > mtime($1) }
+        }
     }
 
     /// 顶栏三段上的计数：全部 / 原图 / 已标注
@@ -497,6 +530,20 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     @objc private func filterChanged() {
         apply(filter: Filter(rawValue: seg.selectedSegment) ?? .all)
     }
+
+    @objc private func sortChanged() {
+        apply(sort: sortPop.indexOfSelectedItem)
+    }
+
+    /// 切排序（自检也走这里）
+    func apply(sort index: Int) {
+        Settings.historySort = index
+        sortPop.selectItem(at: Settings.historySort)
+        reload()
+    }
+
+    /// 自检用：当前排序序号
+    var currentSort: Int { Settings.historySort }
 
     @objc private func searchChanged() {
         Settings.historySearch = search.stringValue

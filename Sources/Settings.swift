@@ -75,6 +75,12 @@ enum Settings {
     }
 
     /// 历史面板上次的搜索词（空 = 不过滤）
+    /// 面板排序：0 时间新→旧 / 1 时间旧→新 / 2 大小大→小 / 3 大小小→大 / 4 名称
+    static var historySort: Int {
+        get { min(4, max(0, UserDefaults.standard.object(forKey: "historySort") as? Int ?? 0)) }
+        set { UserDefaults.standard.set(min(4, max(0, newValue)), forKey: "historySort") }
+    }
+
     static var historySearch: String {
         get { UserDefaults.standard.string(forKey: "historySearch") ?? "" }
         set { UserDefaults.standard.set(newValue, forKey: "historySearch") }

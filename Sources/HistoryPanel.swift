@@ -1024,7 +1024,9 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         SaveDir.apply(to: panel,
                       fallback: FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first)
         guard panel.runModal() == .OK, let dir = panel.url else { return }
-        let ok = export(files, to: dir)
+        let opts = askExportOptions(count: files.count)
+        guard opts.go else { return }
+        let ok = export(files, to: dir, manifest: opts.manifest, tagPrefix: opts.tagPrefix)
         SaveDir.note(dir)
         Log.write("动作：面板导出 \(ok)/\(files.count) 张 → \(dir.path)")
         Toast.show(ok == files.count
@@ -1033,13 +1035,62 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         NSWorkspace.shared.activateFileViewerSelecting([dir])
     }
 
+    /// 导出前的小选项：生成标签清单 / 文件名带标签前缀，默认都不勾
+    private func askExportOptions(count: Int) -> (go: Bool, manifest: Bool, tagPrefix: Bool) {
+        let a = NSAlert()
+        a.messageText = count > 1 ? "导出这 \(count) 张" : "导出这 1 张"
+        a.informativeText = "两个都是可选的，不勾就是原样复制。"
+        a.addButton(withTitle: "导出")
+        a.addButton(withTitle: "取消")
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 48))
+        let manifest = NSButton(checkboxWithTitle: "同目录生成「标签清单.txt」（文件名 · 标签 · 尺寸 · 时间）",
+                                target: nil, action: nil)
+        manifest.frame = NSRect(x: 0, y: 26, width: 320, height: 18)
+        manifest.state = .off
+        box.addSubview(manifest)
+        let prefix = NSButton(checkboxWithTitle: "文件名前面加上标签（多个标签用「_」连）",
+                              target: nil, action: nil)
+        prefix.frame = NSRect(x: 0, y: 4, width: 320, height: 18)
+        prefix.state = .off
+        box.addSubview(prefix)
+        a.accessoryView = box
+        guard a.runModal() == .alertFirstButtonReturn else { return (false, false, false) }
+        return (true, manifest.state == .on, prefix.state == .on)
+    }
+
     /// 把这几张拷进 dir（重名自动加 -1），返回成功张数
+    /// - manifest: 同目录写一份「标签清单.txt」
+    /// - tagPrefix: 文件名前面拼上标签
     @discardableResult
-    func export(_ files: [URL], to dir: URL) -> Int {
+    func export(_ files: [URL], to dir: URL, manifest: Bool = false, tagPrefix: Bool = false) -> Int {
         var ok = 0
+        var lines: [String] = ["文件名\t标签\t尺寸\t修改时间"]
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_CN")
+        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+
         for src in files {
-            let dst = uniqueURL(in: dir, name: src.lastPathComponent)
-            if (try? FileManager.default.copyItem(at: src, to: dst)) != nil { ok += 1 }
+            let tags = PinRecords.tags(src.lastPathComponent)
+            var name = src.lastPathComponent
+            if tagPrefix, !tags.isEmpty {
+                let clean = tags.map { $0.replacingOccurrences(of: "/", with: "-") }.joined(separator: "_")
+                name = clean + "_" + name
+            }
+            let dst = uniqueURL(in: dir, name: name)
+            guard (try? FileManager.default.copyItem(at: src, to: dst)) != nil else { continue }
+            ok += 1
+            if manifest {
+                let info = CaptureThumbnail.load(url: src)
+                let size = info.map { "\($0.width) × \($0.height)" } ?? "-"
+                let date = (try? src.resourceValues(forKeys: [.contentModificationDateKey]))?
+                    .contentModificationDate ?? Date()
+                lines.append("\(dst.lastPathComponent)\t\(tags.isEmpty ? "-" : tags.joined(separator: ","))\t\(size)\t\(fmt.string(from: date))")
+            }
+        }
+        if manifest, ok > 0 {
+            let body = lines.joined(separator: "\n") + "\n"
+            try? body.write(to: uniqueURL(in: dir, name: "标签清单.txt"), atomically: true, encoding: .utf8)
         }
         return ok
     }

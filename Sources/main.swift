@@ -1749,6 +1749,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-chipdark") {
+            // 1.11.45 自检：深色外观下标签块的底要更浓（16% → 26%），否则深色面板上糊成一片
+            let oldApp = NSApp.appearance
+            NSApp.appearance = NSAppearance(named: .aqua)
+            let light = TagPalette.chipFillAlpha
+            NSApp.appearance = NSAppearance(named: .darkAqua)
+            let dark = TagPalette.chipFillAlpha
+            print("浅色外观 fill alpha：\(String(format: "%.2f", light))（应 0.16）")
+            print("深色外观 fill alpha：\(String(format: "%.2f", dark))（应 0.26）")
+            print("深色更浓：\(dark > light)")
+
+            let w = 460, h = 64
+            let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                       bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                       isPlanar: false, colorSpaceName: .deviceRGB,
+                                       bytesPerRow: 0, bitsPerPixel: 0)!
+            rep.size = NSSize(width: w, height: h)
+            let row = HistoryRowView(thumb: nil, ratio: 1.6,
+                                     title: "2232 × 1080   12-18 10:31:27",
+                                     subtitle: "原图", edited: false, tags: ["需求文档"])
+            row.frame = NSRect(x: 0, y: 0, width: w, height: h)
+            let gc = NSGraphicsContext(bitmapImageRep: rep)!
+            NSGraphicsContext.saveGraphicsState()
+            NSGraphicsContext.current = gc
+            NSColor(calibratedWhite: 0.12, alpha: 1).setFill()
+            NSRect(x: 0, y: 0, width: w, height: h).fill()
+            row.draw(NSRect(x: 0, y: 0, width: w, height: h))
+            NSGraphicsContext.restoreGraphicsState()
+
+            var best: (Int, Int, Int, Int) = (0, 0, 0, 0)
+            var at = (0, 0)
+            for y in 0..<h {
+                for x in 0..<w {
+                    guard let c = rep.colorAt(x: x, y: y) else { continue }
+                    let r = Int(c.redComponent * 255), g = Int(c.greenComponent * 255), b = Int(c.blueComponent * 255)
+                    let mx = max(r, max(g, b)), mn = min(r, min(g, b))
+                    if mx - mn > best.3 { best = (r, g, b, mx - mn); at = (x, y) }
+                }
+            }
+            print("深色底上最浓的像素：\(best.0),\(best.1),\(best.2)（位置 \(at.0),\(at.1)，饱和差 \(best.3)）")
+            print("比底色(31,31,31)明显有颜色：\(best.3 > 25)")
+            NSApp.appearance = oldApp
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-tagcolor") {
             // 1.11.43 自检：标签配色（自动色稳定、手动色可存可清、改名搬色）
             let saved = Settings.tagColors

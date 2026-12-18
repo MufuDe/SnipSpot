@@ -15,6 +15,8 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
     /// 点条目 → 按原来的位置贴回（走 AppDelegate，和托盘菜单同一条路）
     var onPin: ((URL) -> Void)?
+    /// 面板改动了历史（删/替换/清理）→ 让托盘菜单跟着刷新，别等下次弹出来才变
+    var onChanged: (() -> Void)?
 
     enum Filter: Int { case all = 0, original = 1, edited = 2 }
 
@@ -45,7 +47,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         win.minSize = NSSize(width: 420, height: 340)
         self.init(window: win)
         win.delegate = self
+        filter = Filter(rawValue: Settings.historyFilter) ?? .all
         build()
+        seg.selectedSegment = filter.rawValue
+        search.stringValue = Settings.historySearch
         if !win.setFrameUsingName("HistoryPanel") {
             win.center()
         }
@@ -345,14 +350,20 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     }
 
     @objc private func searchChanged() {
+        Settings.historySearch = search.stringValue
         reload()
     }
 
     /// 设搜索词并刷新（自检走这里）
     func apply(search text: String) {
         search.stringValue = text
+        Settings.historySearch = text
         reload()
     }
+
+    /// 自检用：当前筛选与搜索词（界面上看到的那两个值）
+    var currentFilter: Filter { filter }
+    var currentSearch: String { search.stringValue }
 
     /// 选中某一行（自检走这里；extend = 按住 shift 连选）
     func selectRow(_ index: Int, extend: Bool) {
@@ -368,6 +379,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     func apply(filter f: Filter) {
         filter = f
         seg.selectedSegment = f.rawValue
+        Settings.historyFilter = f.rawValue
         reload()
     }
 
@@ -382,7 +394,11 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         Log.write("动作：清理孤立原图备份 \(n) 份")
         Toast.show("清掉了 \(n) 份没有对应历史的原图备份")
         reload()
+        onChanged?()
     }
+
+    /// 自检用：不弹确认地删掉当前选中（只用于单条）
+    func deleteSelectedForTesting() { deleteSelected() }
 
     /// 删当前选中的（可能多条）；有条目带原图备份时先问一句
     private func deleteSelected() {
@@ -407,6 +423,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         Log.write("动作：面板删除 \(n) 条截屏")
         Toast.show(n > 1 ? "删掉了 \(n) 条" : "删掉了这一条")
         reload()
+        onChanged?()
     }
 
     private func showMenu(for url: URL, at point: NSPoint, in view: NSView) {
@@ -572,6 +589,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         Log.write("动作：面板删除历史 \(key)")
         Toast.show("删掉了这一条")
         reload()
+        onChanged?()
     }
 
     @objc private func menuReplace(_ sender: NSMenuItem) {
@@ -588,6 +606,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             }
         }
         reload()
+        onChanged?()
         Toast.show("已用原图替换，标注没了")
     }
 

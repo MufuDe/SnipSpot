@@ -1548,6 +1548,55 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--test-histmem") {
+            // 1.11.27 自检：筛选/搜索词会被记住；面板改动会通知托盘刷新
+            func swatch(_ c: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 100, height: 70))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: 100, height: 70).fill(); im.unlockFocus()
+                return im
+            }
+            guard let a = History.add(swatch(.systemTeal)),
+                  let b = History.add(swatch(.systemRed)) else {
+                print("历史写入失败"); NSApp.terminate(nil); return
+            }
+            let ka = a.lastPathComponent, kb = b.lastPathComponent
+            PinRecords.save(kb, origin: NSPoint(x: 200, y: 300), shadow: true,
+                            size: NSSize(width: 100, height: 70), edited: true)
+            let oldFilter = Settings.historyFilter, oldSearch = Settings.historySearch
+            Settings.historyFilter = 2
+            Settings.historySearch = "  "
+            Settings.historySearch = ""
+            let p1 = HistoryPanelController()
+            print("记住筛选：seg 段=\(p1.currentFilter)（应为 edited）")
+            p1.apply(filter: .original)
+            print("切筛选写回偏好：Settings=\(Settings.historyFilter)（应为 1）")
+            let uniq = String(kb.dropLast(4))   // 去掉 .png，整段文件名只命中它自己
+            p1.apply(filter: .all)              // 先切回「全部」，否则 b 会被「原图」筛掉
+            p1.apply(search: uniq)
+            print("搜索词写回偏好：\(Settings.historySearch)（应为 \(uniq)）")
+            let p2 = HistoryPanelController()
+            print("新面板沿用搜索词：\(p2.currentSearch)，命中 \(p2.visibleFiles().count) 条（应为 1）")
+            // 删除一条后面板应回调 onChanged（托盘菜单靠它刷新）
+            var fired = 0
+            p2.onChanged = { fired += 1 }
+            p2.apply(filter: .all)
+            p2.apply(search: "")
+            p2.selectRow(0, extend: false)
+            p2.deleteSelectedForTesting()
+            print("面板删除后回调 onChanged：\(fired) 次（应为 1）")
+            Settings.historyFilter = oldFilter
+            Settings.historySearch = oldSearch
+            for k in [ka, kb] {
+                try? FileManager.default.removeItem(at: History.directory.appendingPathComponent(k))
+                try? FileManager.default.removeItem(at: History.originalsDirectory.appendingPathComponent(k))
+                PinRecords.remove(k)
+            }
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
         if CommandLine.arguments.contains("--test-histpanel") {
             // 1.11.24 自检：历史面板的筛选 / 删单条 / 孤立备份识别
             func swatch(_ color: NSColor) -> NSImage {
@@ -2464,6 +2513,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openHistoryPanel() {
         if historyPanel == nil {
             let p = HistoryPanelController()
+            p.onChanged = { [weak self] in self?.refreshMenu() }
             p.onPin = { url in
                 if !PinManager.pinRecent(url) {
                     Toast.show("这张图读不出来了，改成用默认程序打开", duration: 2.4)
@@ -2536,7 +2586,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     keyEquivalent: "")
             folder.target = self
             recentMenu.addItem(folder)
-            let panel = NSMenuItem(title: "截屏历史面板…", action: #selector(openHistoryPanel),
+            let panel = NSMenuItem(title: "在历史面板里查看全部…", action: #selector(openHistoryPanel),
                                    keyEquivalent: "")
             panel.target = self
             recentMenu.addItem(panel)

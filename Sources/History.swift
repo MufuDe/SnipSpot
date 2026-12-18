@@ -108,6 +108,39 @@ enum History {
         return mb < 0.1 ? "< 0.1 MB" : String(format: "%.1f MB", mb)
     }
 
+    /// 删一条历史（连同它的原图备份和贴图现场记录）
+    @discardableResult
+    static func delete(_ key: String) -> Bool {
+        guard !key.isEmpty else { return false }
+        let fm = FileManager.default
+        var ok = false
+        let h = directory.appendingPathComponent(key)
+        if fm.fileExists(atPath: h.path) { ok = (try? fm.removeItem(at: h)) != nil }
+        let b = originalsDirectory.appendingPathComponent(key)
+        if fm.fileExists(atPath: b.path) { try? fm.removeItem(at: b) }
+        PinRecords.remove(key)
+        if ok { Log.write("历史删除 · \(key)") }
+        return ok
+    }
+
+    /// 原图备份里找不到对应历史的那些（面板底部用来提示「有 N 份孤立备份」）
+    static func orphanBackups() -> [URL] {
+        let alive = Set(files().map { $0.lastPathComponent })
+        let backups = (try? FileManager.default.contentsOfDirectory(
+            at: originalsDirectory, includingPropertiesForKeys: nil)) ?? []
+        return backups.filter { !alive.contains($0.lastPathComponent) }.sorted {
+            $0.lastPathComponent < $1.lastPathComponent
+        }
+    }
+
+    /// 不管「原图备份永久保留」开关，强制清一次孤立备份（面板上手动点才走这条）
+    static func pruneOriginalsForced(existing: Set<String>) {
+        let fm = FileManager.default
+        for url in orphanBackups() where !existing.contains(url.lastPathComponent) {
+            try? fm.removeItem(at: url)
+        }
+    }
+
     @discardableResult
     static func clear() -> Int {
         let fm = FileManager.default

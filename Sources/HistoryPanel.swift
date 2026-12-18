@@ -31,6 +31,8 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     private let canvas = FlippedCanvas()
     private let sortPop = NSPopUpButton(frame: .zero, pullsDown: false)
     private let tagPop = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let manageButton = NSButton(frame: .zero)
+    private var tagWatcher: TagPopWatcher?
     /// 当前标签筛选（nil = 不过滤）
     private var tagFilter: String?
     /// 下拉里实际列出的标签（顺序和下标对应）
@@ -133,6 +135,18 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             tagPop.leadingAnchor.constraint(equalTo: tagHint.trailingAnchor, constant: 8),
             tagPop.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor),
             tagPop.widthAnchor.constraint(equalToConstant: 150)
+        ])
+        manageButton.title = "管理…"
+        manageButton.controlSize = .small
+        manageButton.font = NSFont.systemFont(ofSize: 11)
+        manageButton.bezelStyle = .inline
+        manageButton.target = self
+        manageButton.action = #selector(menuManageTags)
+        manageButton.translatesAutoresizingMaskIntoConstraints = false
+        tagRow.addSubview(manageButton)
+        NSLayoutConstraint.activate([
+            manageButton.leadingAnchor.constraint(equalTo: tagPop.trailingAnchor, constant: 8),
+            manageButton.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor)
         ])
         content.addSubview(tagRow)
 
@@ -829,6 +843,44 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         tag.target = self
         menu.addItem(tag)
 
+        // 标签子菜单：拿这行的标签直接去筛 / 从这行摘掉；标签是错的就去管理里改名合并
+        let mine = PinRecords.tags(url.lastPathComponent)
+        let tagMenu = NSMenu()
+        if mine.isEmpty {
+            let none = NSMenuItem(title: "这条还没有标签", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            tagMenu.addItem(none)
+        } else {
+            let filterSub = NSMenuItem(title: "按标签筛选", action: nil, keyEquivalent: "")
+            let filterMenu = NSMenu()
+            for t in mine {
+                let it = NSMenuItem(title: t, action: #selector(menuFilterByTag(_:)), keyEquivalent: "")
+                it.target = self
+                it.representedObject = t
+                filterMenu.addItem(it)
+            }
+            filterSub.submenu = filterMenu
+            tagMenu.addItem(filterSub)
+
+            let stripSub = NSMenuItem(title: "从选中的摘掉标签", action: nil, keyEquivalent: "")
+            let stripMenu = NSMenu()
+            for t in mine {
+                let it = NSMenuItem(title: t, action: #selector(menuStripTag(_:)), keyEquivalent: "")
+                it.target = self
+                it.representedObject = t
+                stripMenu.addItem(it)
+            }
+            stripSub.submenu = stripMenu
+            tagMenu.addItem(stripSub)
+            tagMenu.addItem(.separator())
+        }
+        let admin = NSMenuItem(title: "管理标签…", action: #selector(menuManageTags), keyEquivalent: "")
+        admin.target = self
+        tagMenu.addItem(admin)
+        let tagRoot = NSMenuItem(title: "标签", action: nil, keyEquivalent: "")
+        tagRoot.submenu = tagMenu
+        menu.addItem(tagRoot)
+
         // 重新压缩：默认不碰，藏在二级菜单里；已经是 JPEG/HEIC 的不再压（再压只会继续掉画质）
         if url.pathExtension.lowercased() == "png" {
             let pack = NSMenuItem(title: "重新压缩", action: nil, keyEquivalent: "")
@@ -1003,6 +1055,76 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         onChanged?()
     }
 
+    @objc private func menuFilterByTag(_ sender: NSMenuItem) {
+        guard let t = sender.representedObject as? String else { return }
+        tagFilter = t
+        reload()
+    }
+
+    @objc private func menuStripTag(_ sender: NSMenuItem) {
+        guard let t = sender.representedObject as? String else { return }
+        let files = selectedFiles()
+        guard !files.isEmpty else { return }
+        applyTagOps(files: files, add: [], remove: [t], typed: [])
+        Toast.show("已摘掉「\(t)」")
+        reload()
+        onChanged?()
+    }
+
+    /// 管理标签：看每个标签几条，能改名（重名就是合并）
+    @objc func menuManageTags() {
+        let counts = PinRecords.tagCounts()
+        guard !counts.isEmpty else {
+            let a = NSAlert()
+            a.messageText = "还没有标签"
+            a.informativeText = "在历史面板里右键一条截屏，选「标签 → 打标签…」先建几个。"
+            a.addButton(withTitle: "好")
+            a.runModal()
+            return
+        }
+        let a = NSAlert()
+        a.messageText = "管理标签（共 \(counts.count) 个）"
+        a.informativeText = "选中一个标签、改名保存即可全局替换；改成已存在的名字就是合并。"
+        a.addButton(withTitle: "改名")
+        a.addButton(withTitle: "取消")
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 112))
+        let pop = NSPopUpButton(frame: NSRect(x: 0, y: 84, width: 320, height: 24))
+        for c in counts { pop.addItem(withTitle: "\(c.tag)   （\(c.count) 条）") }
+        box.addSubview(pop)
+        let field = NSTextField(frame: NSRect(x: 0, y: 46, width: 320, height: 22))
+        field.placeholderString = "改成…（留空不改）"
+        field.stringValue = counts[0].tag
+        box.addSubview(field)
+        let hint = NSTextField(labelWithString: "改成已存在的名字 = 合并过去，不会出现两个近似标签")
+        hint.font = NSFont.systemFont(ofSize: 10.5)
+        hint.textColor = .secondaryLabelColor
+        hint.frame = NSRect(x: 0, y: 20, width: 320, height: 16)
+        box.addSubview(hint)
+        a.accessoryView = box
+
+        // 换选哪个标签，输入框跟着带出原名
+        let target = TagPopWatcher()
+        target.counts = counts
+        target.field = field
+        pop.target = target
+        pop.action = #selector(TagPopWatcher.changed(_:))
+        tagWatcher = target
+
+        a.window.makeFirstResponder(field)
+        guard a.runModal() == .alertFirstButtonReturn else { tagWatcher = nil; return }
+        defer { tagWatcher = nil }
+        let idx = pop.indexOfSelectedItem
+        guard counts.indices.contains(idx) else { return }
+        let old = counts[idx].tag
+        let n = PinRecords.renameTag(old, to: field.stringValue)
+        if n == 0 { Toast.show("名字没变"); return }
+        Toast.show(field.stringValue == old ? "名字没变" : "「\(old)」→「\(field.stringValue)」，改了 \(n) 条")
+        if tagFilter == old { tagFilter = field.stringValue }
+        reload()
+        onChanged?()
+    }
+
     /// 标签增删：先算每条自己的旧集合，再加 / 再减，互不影响
     @discardableResult
     func applyTagOps(files: [URL], add: Set<String>, remove: Set<String>, typed: [String]) -> Int {
@@ -1164,6 +1286,18 @@ final class FlippedCanvas: NSView {
 }
 
 /// 面板里的一行：缩略图 + 尺寸/时间 + 原图/已标注
+/// 管理标签弹窗里「换了个标签就把原名带进输入框」的小中转
+final class TagPopWatcher: NSObject {
+    var counts: [(tag: String, count: Int)] = []
+    weak var field: NSTextField?
+
+    @objc func changed(_ sender: NSPopUpButton) {
+        let i = sender.indexOfSelectedItem
+        guard counts.indices.contains(i) else { return }
+        field?.stringValue = counts[i].tag
+    }
+}
+
 /// 标签编辑面板：每个已有标签一个按钮，三态循环「不动 → 加 → 删」
 final class TagChipsView: NSView {
 

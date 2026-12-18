@@ -1597,6 +1597,50 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-histtag3") {
+            // 1.11.34 自检：标签计数、改名合并（含错字合并）、摘标签
+            func sw(_ c: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 90, height: 70))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: 90, height: 70).fill(); im.unlockFocus()
+                return im
+            }
+            var fs: [URL] = []
+            for c in [NSColor.systemRed, .systemYellow, .systemPurple] {
+                guard let u = History.add(sw(c)) else { print("写入失败"); NSApp.terminate(nil); return }
+                fs.append(u); usleep(30000)
+            }
+            PinRecords.setTags(fs[0].lastPathComponent, ["项目A", "项A"])
+            PinRecords.setTags(fs[1].lastPathComponent, ["项A", "待整理"])
+            PinRecords.setTags(fs[2].lastPathComponent, ["项目A"])
+
+            let counts = PinRecords.tagCounts()
+            print("标签数：\(counts.count)（应为 3）· 最多的是：\(counts[0].tag) \(counts[0].count) 条")
+
+            let merged = PinRecords.renameTag("项A", to: "项目A")
+            print("把错字「项A」并进「项目A」：改了 \(merged) 条（应为 2）")
+            print("合并后标签表：\(PinRecords.allTags())（应为 [待整理, 项目A]）")
+            print("A 条去重：\(PinRecords.tags(fs[0].lastPathComponent))（应为 [项目A]，不出现两个）")
+
+            let p = HistoryPanelController()
+            let stripped = p.applyTagOps(files: [fs[2]], add: [], remove: ["项目A"], typed: [])
+            print("从 C 条摘掉项目A：改 \(stripped) 条 · 现在 \(PinRecords.tags(fs[2].lastPathComponent))（应为空）")
+
+            let same = PinRecords.renameTag("待整理", to: "待整理 ")
+            print("名字前后加空格（去掉后同名）：改 \(same) 条（应为 0，等于没改）")
+            print("改名后「待整理」还在：\(PinRecords.allTags().contains("待整理"))")
+
+            for f in fs {
+                try? FileManager.default.removeItem(at: f)
+                try? FileManager.default.removeItem(at: History.originalsDirectory.appendingPathComponent(f.lastPathComponent))
+                PinRecords.remove(f.lastPathComponent)
+            }
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-histtag2") {
             // 1.11.33 自检：标签三态增删（加 / 删 / 新标签互不干扰）、行尾 chips、滚动压悬停
             func swatch2(_ c: NSColor) -> NSImage {

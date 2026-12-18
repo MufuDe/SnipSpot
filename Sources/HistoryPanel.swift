@@ -1319,7 +1319,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         a.addButton(withTitle: "取消")
 
         let box = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 48))
-        let manifest = NSButton(checkboxWithTitle: "同目录生成「标签清单.txt」（文件名 · 标签 · 尺寸 · 时间）",
+        let manifest = NSButton(checkboxWithTitle: "同目录生成「标签清单.txt」（文件名 · 标签 · 标签颜色 · 尺寸 · 时间）",
                                 target: nil, action: nil)
         manifest.frame = NSRect(x: 0, y: 26, width: 320, height: 18)
         manifest.state = .off
@@ -1340,7 +1340,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     @discardableResult
     func export(_ files: [URL], to dir: URL, manifest: Bool = false, tagPrefix: Bool = false) -> Int {
         var ok = 0
-        var lines: [String] = ["文件名\t标签\t尺寸\t修改时间"]
+        var lines: [String] = ["文件名\t标签\t标签颜色\t尺寸\t修改时间"]
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "zh_CN")
         fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
@@ -1360,7 +1360,8 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
                 let size = info.map { "\($0.width) × \($0.height)" } ?? "-"
                 let date = (try? src.resourceValues(forKeys: [.contentModificationDateKey]))?
                     .contentModificationDate ?? Date()
-                lines.append("\(dst.lastPathComponent)\t\(tags.isEmpty ? "-" : tags.joined(separator: ","))\t\(size)\t\(fmt.string(from: date))")
+                let colors = tags.map { $0 + "=" + TagPalette.name(TagPalette.key(for: $0)) }.joined(separator: ",")
+                lines.append("\(dst.lastPathComponent)\t\(tags.isEmpty ? "-" : tags.joined(separator: ","))\t\(tags.isEmpty ? "-" : colors)\t\(size)\t\(fmt.string(from: date))")
             }
         }
         if manifest, ok > 0 {

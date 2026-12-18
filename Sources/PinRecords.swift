@@ -10,6 +10,8 @@ struct PinRecord: Codable {
     var h: Double?
     /// 这张图在贴图上被标注过（菜单里标出来，也用来判断要不要备份原图）
     var edited: Bool?
+    /// 用户打的轻量标签（面板可按标签筛；老存档没有这个字段）
+    var tags: [String]?
 }
 
 /// 贴图现场的记忆：按截屏历史里的文件名存档，点「最近捕获」时用来原样贴回去
@@ -47,9 +49,39 @@ enum PinRecords {
 
     static func save(_ key: String, origin: NSPoint, shadow: Bool, size: NSSize, edited: Bool) {
         var map = all()
+        let oldTags = map[key]?.tags          // 写现场时别把标签洗掉
         map[key] = PinRecord(x: Double(origin.x), y: Double(origin.y), shadow: shadow,
                              w: Double(size.width), h: Double(size.height),
-                             edited: edited ? true : nil)
+                             edited: edited ? true : nil, tags: oldTags)
+        flush(map)
+    }
+
+    // MARK: - 标签
+
+    static func tags(_ key: String) -> [String] { all()[key]?.tags ?? [] }
+
+    /// 覆盖式设置标签（空数组 = 清掉）
+    static func setTags(_ key: String, _ tags: [String]) {
+        var map = all()
+        var rec = map[key] ?? PinRecord(x: 0, y: 0, shadow: false, w: nil, h: nil,
+                                        edited: nil, tags: nil)
+        let clean = tags.map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        rec.tags = clean.isEmpty ? nil : Array(Set(clean)).sorted()
+        map[key] = rec
+        flush(map)
+    }
+
+    /// 全部出现过的标签（排序给下拉用）
+    static func allTags() -> [String] {
+        Array(Set(all().values.compactMap { $0.tags }.flatMap { $0 })).sorted()
+    }
+
+    /// 改名后把现场记录与标签搬到新键上
+    static func rename(_ oldKey: String, to newKey: String) {
+        var map = all()
+        guard let rec = map[oldKey] else { return }
+        map[newKey] = rec
+        map.removeValue(forKey: oldKey)
         flush(map)
     }
 

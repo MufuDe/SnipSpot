@@ -1597,6 +1597,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-histtag") {
+            // 1.11.32 自检：重命名（备份/记录跟着走）、标签存读与筛选、底栏多选摘要
+            func swatch(_ c: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 120, height: 90))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: 120, height: 90).fill(); im.unlockFocus()
+                return im
+            }
+            var keys: [String] = []
+            for c in [NSColor.systemTeal, .systemOrange] {
+                guard let u = History.add(swatch(c)) else { print("历史写入失败"); NSApp.terminate(nil); return }
+                keys.append(u.lastPathComponent)
+                usleep(30000)
+            }
+            let url = History.directory.appendingPathComponent(keys[0])
+            History.backupOriginal(key: keys[0])
+            PinRecords.setTags(keys[0], ["项目A", "待整理"])
+            PinRecords.save(keys[0], origin: NSPoint(x: 5, y: 6), shadow: false,
+                            size: NSSize(width: 100, height: 80), edited: false)
+
+            guard let renamed = History.rename(url, toBase: "PRJ-" + (keys[0] as NSString).deletingPathExtension + "-已确认") else {
+                print("重命名失败"); NSApp.terminate(nil); return
+            }
+            print("新名字：\(renamed.lastPathComponent)（应带 PRJ- 前缀与 -已确认 后缀）")
+            print("原文件已不在：\(!FileManager.default.fileExists(atPath: url.path))（应为 true）")
+            print("原图备份跟过去：\(FileManager.default.fileExists(atPath: History.originalsDirectory.appendingPathComponent(renamed.lastPathComponent).path))（应为 true）")
+            print("标签跟过去：\(PinRecords.tags(renamed.lastPathComponent))（应为 [待整理, 项目A]）")
+            print("贴图现场跟过去：\(PinRecords.get(renamed.lastPathComponent) != nil)（应为 true）")
+            print("改名不清标签（save 不洗掉）：\(PinRecords.tags(renamed.lastPathComponent).count)（应为 2）")
+
+            Settings.historyFilter = 0
+            Settings.historySearch = ""
+            Settings.historySort = 0
+            let p = HistoryPanelController()
+            p.apply(filter: .all)
+            p.apply(search: "")
+            let allCount = p.visibleFiles().count
+            p.apply(tag: "项目A")
+            print("按标签「项目A」筛：\(p.visibleFiles().count) 条（应为 1，全部 \(allCount) 条）")
+            p.apply(tag: "不存在的标签")
+            print("筛不存在的标签：\(p.visibleFiles().count) 条（应为 0）")
+            p.apply(tag: nil)
+            print("退回全部标签：\(p.visibleFiles().count) 条（应 = \(allCount)）")
+            print("标签下拉里有它：\(PinRecords.allTags().contains("项目A"))（应为 true）")
+
+            p.selectRow(0, extend: false)
+            p.selectRow(1, extend: true)
+            print("多选两条底栏：\(p.infoTextForTesting)")
+
+            for k in [renamed.lastPathComponent, keys[1]] {
+                try? FileManager.default.removeItem(at: History.directory.appendingPathComponent(k))
+                try? FileManager.default.removeItem(at: History.originalsDirectory.appendingPathComponent(k))
+                PinRecords.remove(k)
+            }
+            Settings.historyFilter = 0
+            Settings.historySearch = ""
+            Settings.historySort = 0
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
         if CommandLine.arguments.contains("--test-histsort") {
             // 1.11.31 自检：五种排序真的按预期排、偏好写进 Settings
             func swatch(_ c: NSColor, _ w: Int, _ h: Int) -> NSImage {

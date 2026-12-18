@@ -30,6 +30,11 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     /// 滚动区里的容器：AppKit 的 StackView 不是 flipped，直接当 documentView 会从下往上排
     private let canvas = FlippedCanvas()
     private let sortPop = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let tagPop = NSPopUpButton(frame: .zero, pullsDown: false)
+    /// 当前标签筛选（nil = 不过滤）
+    private var tagFilter: String?
+    /// 下拉里实际列出的标签（顺序和下标对应）
+    private var tagOptions: [String] = []
     private let orphanLabel = NSTextField(labelWithString: "")
     private var orphanButton: NSButton!
 
@@ -109,6 +114,28 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             stack.bottomAnchor.constraint(lessThanOrEqualTo: canvas.bottomAnchor)
         ])
 
+        let tagRow = NSView()
+        tagRow.translatesAutoresizingMaskIntoConstraints = false
+        tagPop.controlSize = .small
+        tagPop.font = NSFont.systemFont(ofSize: 11)
+        tagPop.target = self
+        tagPop.action = #selector(tagChanged)
+        tagPop.translatesAutoresizingMaskIntoConstraints = false
+        tagRow.addSubview(tagPop)
+        let tagHint = NSTextField(labelWithString: "按标签筛")
+        tagHint.font = NSFont.systemFont(ofSize: 11)
+        tagHint.textColor = .tertiaryLabelColor
+        tagHint.translatesAutoresizingMaskIntoConstraints = false
+        tagRow.addSubview(tagHint)
+        NSLayoutConstraint.activate([
+            tagHint.leadingAnchor.constraint(equalTo: tagRow.leadingAnchor),
+            tagHint.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor),
+            tagPop.leadingAnchor.constraint(equalTo: tagHint.trailingAnchor, constant: 8),
+            tagPop.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor),
+            tagPop.widthAnchor.constraint(equalToConstant: 150)
+        ])
+        content.addSubview(tagRow)
+
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
@@ -175,7 +202,12 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             openFolder.trailingAnchor.constraint(equalTo: top.trailingAnchor),
             openFolder.centerYAnchor.constraint(equalTo: top.centerYAnchor),
 
-            scroll.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 10),
+            tagRow.topAnchor.constraint(equalTo: top.bottomAnchor, constant: 6),
+            tagRow.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
+            tagRow.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
+            tagRow.heightAnchor.constraint(equalToConstant: 20),
+
+            scroll.topAnchor.constraint(equalTo: tagRow.bottomAnchor, constant: 6),
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
             scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
             scroll.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -8),
@@ -228,7 +260,44 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         if !q.isEmpty {
             list = list.filter { matches($0, info: CaptureThumbnail.load(url: $0), query: q) }
         }
+        if let tag = tagFilter {
+            list = list.filter { PinRecords.tags($0.lastPathComponent).contains(tag) }
+        }
         return sortFiles(list)
+    }
+
+    /// 标签下拉：没标签时禁用；当前筛的标签不在了就退回「全部标签」
+    private func refreshTags() {
+        let all = PinRecords.allTags()
+        tagOptions = all
+        // 正在筛的标签如果已经被删干净了，仍然列出来（后面标「已无」），否则列表会莫名退回全部
+        if let cur = tagFilter, !all.contains(cur) { tagOptions.append(cur) }
+        tagPop.removeAllItems()
+        tagPop.addItem(withTitle: all.isEmpty ? "还没有标签" : "全部标签")
+        for t in tagOptions {
+            tagPop.addItem(withTitle: all.contains(t) ? t : t + "（已无）")
+        }
+        tagPop.isEnabled = !tagOptions.isEmpty
+        if let cur = tagFilter, let i = tagOptions.firstIndex(of: cur) {
+            tagPop.selectItem(at: i + 1)
+        } else {
+            tagPop.selectItem(at: 0)
+        }
+    }
+
+    @objc private func tagChanged() {
+        let idx = tagPop.indexOfSelectedItem
+        tagFilter = (idx >= 1 && idx - 1 < tagOptions.count) ? tagOptions[idx - 1] : nil
+        reload()
+    }
+
+    /// 自检用：当前标签筛选
+    var currentTag: String? { tagFilter }
+
+    /// 自检用：设标签筛选（nil = 全部）
+    func apply(tag: String?) {
+        tagFilter = tag
+        reload()
     }
 
     /// 按当前排序偏好排（History.files() 默认是时间新→旧）
@@ -262,6 +331,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     func reload() {
         guard isWindowLoaded, window != nil else { return }
         updateSegmentLabels()
+        refreshTags()
         hidePreview()
         let keep = Set(urls.enumerated().filter { selected.contains($0.offset) }
                         .map { $0.element.path })
@@ -470,10 +540,28 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         refreshCountHint()
     }
 
-    /// 底栏在多选时补一句「已选 N 条」
+    /// 底栏在多选时补一句「已选 N 条 · 共 X MB · 最早 … 最新 …」
     private func refreshCountHint() {
         let base = infoLabel.stringValue.components(separatedBy: "   ·   已选").first ?? ""
-        infoLabel.stringValue = selected.count > 1 ? base + "   ·   已选 \(selected.count) 条" : base
+        let files = selectedFiles()
+        guard files.count > 1 else {
+            infoLabel.stringValue = base
+            return
+        }
+        let bytes = files.reduce(Int64(0)) {
+            $0 + Int64((try? $1.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+        }
+        let dates = files.compactMap {
+            (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+        }
+        let fmt = DateFormatter()
+        fmt.dateFormat = "MM-dd HH:mm"
+        var extra = "\(base)   ·   已选 \(files.count) 条 · 共 "
+            + ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+        if let lo = dates.min(), let hi = dates.max() {
+            extra += "   ·   \(fmt.string(from: lo)) → \(fmt.string(from: hi))"
+        }
+        infoLabel.stringValue = extra
     }
 
     private func applySelectionVisuals() {
@@ -712,6 +800,16 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         copyPath.representedObject = url
         menu.addItem(copyPath)
 
+        let rename = NSMenuItem(title: selected.count > 1 ? "重命名选中的 \(selected.count) 条…" : "重命名…",
+                                action: #selector(menuRename), keyEquivalent: "")
+        rename.target = self
+        menu.addItem(rename)
+
+        let tag = NSMenuItem(title: selected.count > 1 ? "给选中的 \(selected.count) 条打标签…" : "打标签…",
+                             action: #selector(menuTag), keyEquivalent: "")
+        tag.target = self
+        menu.addItem(tag)
+
         // 重新压缩：默认不碰，藏在二级菜单里；已经是 JPEG/HEIC 的不再压（再压只会继续掉画质）
         if url.pathExtension.lowercased() == "png" {
             let pack = NSMenuItem(title: "重新压缩", action: nil, keyEquivalent: "")
@@ -831,6 +929,63 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     @objc private func menuPin(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
         onPin?(url)
+    }
+
+    /// 重命名：前缀 + 原名 + 后缀，整批一起改
+    @objc private func menuRename() {
+        let files = selectedFiles()
+        guard !files.isEmpty else { return }
+        let a = NSAlert()
+        a.messageText = files.count > 1 ? "重命名这 \(files.count) 条" : "重命名这条"
+        a.informativeText = "在原名前面加前缀、后面加后缀，时间戳主体不动。留空就只加另一边。"
+        a.addButton(withTitle: "重命名")
+        a.addButton(withTitle: "取消")
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 52))
+        let prefix = NSTextField(frame: NSRect(x: 0, y: 28, width: 320, height: 22))
+        prefix.placeholderString = "前缀，比如 PRJ-"
+        let suffix = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 22))
+        suffix.placeholderString = "后缀，比如 -已确认"
+        box.addSubview(prefix)
+        box.addSubview(suffix)
+        a.accessoryView = box
+        a.window.makeFirstResponder(prefix)
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+
+        let pre = prefix.stringValue, suf = suffix.stringValue
+        guard !(pre.isEmpty && suf.isEmpty) else { return }
+        var n = 0
+        for url in files {
+            let base = url.deletingPathExtension().lastPathComponent
+            if History.rename(url, toBase: pre + base + suf) != nil { n += 1 }
+        }
+        Toast.show(n > 1 ? "改了 \(n) 个名字" : "改好了")
+        reload()
+        onChanged?()
+    }
+
+    /// 打标签：逗号分隔，整批覆盖
+    @objc private func menuTag() {
+        let files = selectedFiles()
+        guard !files.isEmpty else { return }
+        let a = NSAlert()
+        a.messageText = files.count > 1 ? "给这 \(files.count) 条打标签" : "给这条打标签"
+        a.informativeText = "多个标签用逗号隔开，会覆盖原来的标签；留空就清掉。"
+        a.addButton(withTitle: "保存")
+        a.addButton(withTitle: "取消")
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 320, height: 22))
+        field.placeholderString = "项目A, 待整理"
+        field.stringValue = PinRecords.tags(files[0].lastPathComponent).joined(separator: ", ")
+        a.accessoryView = field
+        a.window.makeFirstResponder(field)
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let tags = field.stringValue
+            .split(whereSeparator: { $0 == "," || $0 == "，" })
+            .map { String($0) }
+        for url in files { PinRecords.setTags(url.lastPathComponent, tags) }
+        Toast.show(tags.isEmpty ? "标签已清掉" : "标签：\(tags.joined(separator: " / "))")
+        reload()
+        onChanged?()
     }
 
     @objc private func menuCopyPath(_ sender: NSMenuItem) {

@@ -34,6 +34,32 @@ enum History {
         return url
     }
 
+    /// 改名：只换文件名主干，后缀不变；重名加 -1、-2；原图备份与贴图/标签记录一起搬
+    static func rename(_ url: URL, toBase base: String) -> URL? {
+        let fm = FileManager.default
+        let clean = base.trimmingCharacters(in: .whitespacesAndNewlines)
+            .replacingOccurrences(of: "/", with: "-")
+        guard !clean.isEmpty else { return nil }
+        let ext = url.pathExtension
+        var dst = directory.appendingPathComponent("\(clean).\(ext)")
+        var i = 1
+        while fm.fileExists(atPath: dst.path) {
+            dst = directory.appendingPathComponent("\(clean)-\(i).\(ext)")
+            i += 1
+        }
+        do { try fm.moveItem(at: url, to: dst) } catch { return nil }
+
+        let backupOld = originalsDirectory.appendingPathComponent(url.lastPathComponent)
+        if fm.fileExists(atPath: backupOld.path) {
+            let backupNew = originalsDirectory.appendingPathComponent(dst.lastPathComponent)
+            try? fm.removeItem(at: backupNew)
+            try? fm.moveItem(at: backupOld, to: backupNew)
+        }
+        PinRecords.rename(url.lastPathComponent, to: dst.lastPathComponent)
+        Log.write("重命名 · \(url.lastPathComponent) → \(dst.lastPathComponent)")
+        return dst
+    }
+
     /// 面板里的「重新压缩」：把一张历史图重新编码成 JPEG / HEIC（质量 0.8），省几个 MB
     /// 返回 (省下的字节, 新文件)；转换失败或没变小返回 nil
     static func recompress(_ url: URL, toJPEG: Bool) -> (saved: Int64, url: URL)? {

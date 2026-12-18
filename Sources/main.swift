@@ -1597,6 +1597,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-histdrag") {
+            // 1.11.29 自检：拖进来（PNG 直接拷 / 其它格式转 PNG）与拖出去的载荷
+            func swatch(_ c: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 140, height: 100))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: 140, height: 100).fill(); im.unlockFocus()
+                return im
+            }
+            let tmp = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snipspot-drop-test")
+            try? FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+            let pngURL = tmp.appendingPathComponent("drop-a.png")
+            let tiffURL = tmp.appendingPathComponent("drop-b.tiff")
+            if let cg = swatch(.systemGreen).cgImage(forProposedRect: nil, context: nil, hints: nil),
+               let data = NSBitmapImageRep(cgImage: cg).representation(using: .png, properties: [:]) {
+                try? data.write(to: pngURL)
+            }
+            if let cg = swatch(.systemPurple).cgImage(forProposedRect: nil, context: nil, hints: nil),
+               let data = NSBitmapImageRep(cgImage: cg).representation(using: .tiff, properties: [:]) {
+                try? data.write(to: tiffURL)
+            }
+            let before = History.files().count
+            let n = History.importFiles([pngURL, tiffURL])
+            print("拖入 2 个文件：成功 \(n) 个（应为 2）")
+            let after = History.files()
+            print("历史条数：\(before) → \(after.count)（应 +2）")
+            let fresh = after.prefix(2)
+            let dims = fresh.compactMap { CaptureThumbnail.load(url: $0).map { "\($0.width)×\($0.height)" } }
+            // lockFocus 在 Retina 上是 2 倍像素，所以源 140×100 会读成 280×200，尺寸走的是同一套解码
+            print("新进来两张开出来：\(dims.joined(separator: " / "))（源 140×100，Retina 下 2 倍像素属正常）")
+            print("非 PNG 已转成 PNG：\(fresh.allSatisfy { $0.pathExtension == "png" })（应为 true）")
+
+            // 拖出去的载荷：只点一行带 1 个，选中两行带 2 个
+            Settings.historyFilter = 0
+            Settings.historySearch = ""
+            let panel = HistoryPanelController()
+            panel.apply(filter: .all)
+            panel.selectRow(0, extend: false)
+            print("拖单行：\(panel.dragFilesForTesting(rowIndex: 0).count) 个（应为 1）")
+            panel.selectRow(1, extend: true)
+            print("连选两行后拖：\(panel.dragFilesForTesting(rowIndex: 0).count) 个（应为 2）")
+            panel.selectRow(0, extend: false)
+            print("点到未选中的行再拖：\(panel.dragFilesForTesting(rowIndex: 1).count) 个（应为 1）")
+
+            for k in fresh.map({ $0.lastPathComponent }) {
+                try? FileManager.default.removeItem(at: History.directory.appendingPathComponent(k))
+            }
+            try? FileManager.default.removeItem(at: tmp)
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
         if CommandLine.arguments.contains("--test-histsel") {
             // 1.11.28 自检：删完光标落在原位置、⌘单击切换、反选、底栏「已选 N 条」
             func swatch(_ c: NSColor) -> NSImage {

@@ -33,6 +33,32 @@ enum History {
         return url
     }
 
+    /// 从外面拖进来的图片：拷进历史目录（非 PNG 顺手转成 PNG），返回成功张数
+    @discardableResult
+    static func importFiles(_ urls: [URL]) -> Int {
+        let fm = FileManager.default
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmmss-SSS"
+        var n = 0
+        for src in urls {
+            if src.pathExtension.lowercased() == "png" {
+                var dst = directory.appendingPathComponent("SnipSpot-\(fmt.string(from: Date()))-imp.png")
+                var i = 1
+                while fm.fileExists(atPath: dst.path) {
+                    dst = directory.appendingPathComponent(
+                        "SnipSpot-\(fmt.string(from: Date()))-imp\(i).png")
+                    i += 1
+                }
+                if (try? fm.copyItem(at: src, to: dst)) != nil { n += 1 }
+                else { Log.write("拖入失败 · \(src.lastPathComponent)") }
+            } else if let img = NSImage(contentsOf: src), add(img) != nil {
+                n += 1
+            }
+        }
+        prune()
+        return n
+    }
+
     /// 贴图被标注前的原图备份目录：不进截屏历史列表，也不参与裁剪，只用来「还想看原图」时找回
     static var originalsDirectory: URL {
         let dir = directory.appendingPathComponent("原始", isDirectory: true)

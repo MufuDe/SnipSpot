@@ -349,3 +349,40 @@ enum History {
         return plan.urls.count
     }
 }
+
+/// 定时自动清理：按「清理规则」里的三道上限，每隔几小时跑一次
+enum AutoPrune {
+    /// 现在该不该跑（间隔没到就不跑）
+    static func due(now: Date = Date()) -> Bool {
+        guard Settings.historyAutoPrune, Settings.historyPruneHours > 0 else { return false }
+        let last = Settings.historyLastPruneAt
+        if last <= 0 { return true }
+        return now.timeIntervalSince1970 - last >= Double(Settings.historyPruneHours) * 3600
+    }
+
+    /// 跑一次并把「时间 + 删了几张」记下来
+    @discardableResult
+    static func run(now: Date = Date()) -> Int {
+        let n = History.prune()
+        Settings.historyLastPruneAt = now.timeIntervalSince1970
+        Settings.historyLastPruneCount = n
+        if n > 0 { Log.write("自动清理：删了 \(n) 张") }
+        return n
+    }
+
+    /// 到点才跑（启动时、以及每 10 分钟的心跳各调一次）
+    static func tick() {
+        guard due() else { return }
+        _ = run()
+    }
+
+    /// 菜单里显示的一行
+    static var summary: String {
+        let at = Settings.historyLastPruneAt
+        guard at > 0 else { return Settings.historyAutoPrune ? "上次清理：还没跑过" : "自动清理：已关闭" }
+        let f = DateFormatter()
+        f.dateFormat = "MM-dd HH:mm"
+        let when = f.string(from: Date(timeIntervalSince1970: at))
+        return "上次清理：删了 \(Settings.historyLastPruneCount) 张 · \(when)"
+    }
+}

@@ -29,6 +29,11 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     private let stack = NSStackView()
     /// 滚动区里的容器：AppKit 的 StackView 不是 flipped，直接当 documentView 会从下往上排
     private let canvas = FlippedCanvas()
+    private let rail = DayRailView()
+    /// 按日期分节：每节的标题 + 该节在画布里的 y（用来做右侧时间轴跳转）
+    private var daySections: [(title: String, y: CGFloat)] = []
+    /// 下一次 reload 完把滚动位置还原回上次看的那一段
+    private var restoreScrollNext = false
     private let sortPop = NSPopUpButton(frame: .zero, pullsDown: false)
     private let tagChips = NSStackView()
     private let addTagButton = NSButton(frame: .zero)
@@ -187,6 +192,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         scroll.documentView = canvas
         content.addSubview(scroll)
 
+        rail.translatesAutoresizingMaskIntoConstraints = false
+        rail.onPick = { [weak self] i in self?.jumpToDay(i) }
+        content.addSubview(rail)
+
         let bottom = NSView()
         bottom.translatesAutoresizingMaskIntoConstraints = false
 
@@ -246,8 +255,13 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
             scroll.topAnchor.constraint(equalTo: tagRow.bottomAnchor, constant: 6),
             scroll.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 8),
-            scroll.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -8),
+            scroll.trailingAnchor.constraint(equalTo: rail.leadingAnchor, constant: -2),
             scroll.bottomAnchor.constraint(equalTo: bottom.topAnchor, constant: -8),
+
+            rail.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -6),
+            rail.topAnchor.constraint(equalTo: scroll.topAnchor),
+            rail.bottomAnchor.constraint(equalTo: scroll.bottomAnchor),
+            rail.widthAnchor.constraint(equalToConstant: 10),
 
             bottom.leadingAnchor.constraint(equalTo: content.leadingAnchor, constant: 16),
             bottom.trailingAnchor.constraint(equalTo: content.trailingAnchor, constant: -16),
@@ -435,6 +449,100 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         }
     }
 
+    /// 按日期分节用的小工具
+    private var dayHeaders: [String: NSView] = [:]
+
+    static func dayKey(_ d: Date) -> String {
+        let c = Calendar.current.dateComponents([.year, .month, .day], from: d)
+        return String(format: "%04d-%02d-%02d", c.year ?? 0, c.month ?? 0, c.day ?? 0)
+    }
+
+    static func dayTitle(_ d: Date) -> String {
+        let cal = Calendar.current
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "zh_CN")
+        let sameYear = cal.component(.year, from: d) == cal.component(.year, from: Date())
+        f.dateFormat = sameYear ? "MM-dd EEE" : "yyyy-MM-dd EEE"
+        let base = f.string(from: d)
+        if cal.isDateInToday(d) { return "今天 · " + base }
+        if cal.isDateInYesterday(d) { return "昨天 · " + base }
+        return base
+    }
+
+    static func bytesText(_ bytes: Int64) -> String {
+        if bytes < 1024 { return "\(bytes) B" }
+        if bytes < 1024 * 1024 { return String(format: "%.1f KB", Double(bytes) / 1024) }
+        return String(format: "%.1f MB", Double(bytes) / 1024 / 1024)
+    }
+
+    /// 按天分组（顺序跟着当前排序走；同一份数据既喂标题也喂侧边时间轴）
+    func dayGroups(_ list: [URL]) -> [(key: String, title: String, count: Int, bytes: Int64)] {
+        var order: [String] = []
+        var map: [String: (date: Date, count: Int, bytes: Int64)] = [:]
+        for url in list {
+            let d = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate ?? Date()
+            let b = Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            let k = Self.dayKey(d)
+            var e = map[k] ?? (d, 0, 0)
+            e.count += 1; e.bytes += b
+            map[k] = e
+            if !order.contains(k) { order.append(k) }
+        }
+        return order.map { k in
+            let m = map[k]!
+            return (k, Self.dayTitle(m.date), m.count, m.bytes)
+        }
+    }
+
+    /// 自检用：当前列表分成几天、每节标题与条数
+    func debugDayGroups() -> [String] {
+        dayGroups(visibleFiles()).map { "\($0.title)｜\($0.count) 张｜\(Self.bytesText($0.bytes))" }
+    }
+
+    /// 打开面板前调一下：下次 reload 完把滚动位置还原
+    func armScrollRestore() {
+        restoreScrollNext = true
+    }
+
+    /// 侧边时间轴点了某一天：把那一天的小标题顶到可视区最上面
+    private func jumpToDay(_ i: Int) {
+        guard daySections.indices.contains(i) else { return }
+        let y = daySections[i].y
+        let viewH = scroll.contentView.bounds.height
+        let maxY = max(0, canvas.frame.height - viewH)
+        let target = min(maxY, max(0, y - 4))
+        scroll.contentView.scroll(to: NSPoint(x: 0, y: target))
+        scroll.reflectScrolledClipView(scroll.contentView)
+        HistoryRowView.hoverAllowed = false
+        beginScrolling()
+        Toast.show("跳到 " + daySections[i].title)
+    }
+
+    /// 把每天小标题的位置算出来喂给时间轴
+    private func syncRail() {
+        stack.layoutSubtreeIfNeeded()
+        canvas.layoutSubtreeIfNeeded()
+        daySections.removeAll()
+        for (key, head) in dayHeaders {
+            let r = head.convert(head.bounds, to: canvas)
+            daySections.append((title: (head as? DayHeaderView)?.titleText ?? key, y: r.minY))
+        }
+        daySections.sort { $0.y < $1.y }
+        rail.days = daySections.map { $0.title }
+        rail.contentHeight = canvas.frame.height
+        rail.viewportHeight = scroll.contentView.bounds.height
+        rail.needsDisplay = true
+
+        if restoreScrollNext {
+            restoreScrollNext = false
+            let y = CGFloat(Settings.historyScrollY)
+            let maxY = max(0, canvas.frame.height - scroll.contentView.bounds.height)
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: min(maxY, max(0, y))))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
+    }
+
     func reload() {
         guard isWindowLoaded, window != nil else { return }
         updateSegmentLabels()
@@ -442,6 +550,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         hidePreview()
         let keep = Set(urls.enumerated().filter { selected.contains($0.offset) }
                         .map { $0.element.path })
+        dayHeaders.removeAll()
         for v in stack.arrangedSubviews {
             stack.removeArrangedSubview(v)
             v.removeFromSuperview()
@@ -496,10 +605,31 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         let fmt = DateFormatter()
         fmt.locale = Locale(identifier: "zh_CN")
         fmt.dateFormat = "MM-dd HH:mm:ss"
+        // 先按天统计一遍（标题上要写「今天 · 12-18 周五」+「12 张 · 8.3 MB」）
+        let groups = dayGroups(list)
+        var statOf: [String: (title: String, count: Int, bytes: Int64)] = [:]
+        for g in groups { statOf[g.key] = (g.title, g.count, g.bytes) }
+        var dateOf: [String: Date] = [:]
+        for url in list {
+            dateOf[url.path] = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+                .contentModificationDate ?? Date()
+        }
+        daySections.removeAll()
+        var lastDayKey = ""
         for url in list {
             let info = CaptureThumbnail.load(url: url)
-            let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
-                .contentModificationDate ?? Date()
+            let date = dateOf[url.path] ?? Date()
+            let dk = Self.dayKey(date)
+            if dk != lastDayKey {
+                lastDayKey = dk
+                let st = statOf[dk] ?? (Self.dayTitle(date), 0, 0)
+                let head = DayHeaderView(title: st.title,
+                                         detail: "\(st.count) 张 · \(Self.bytesText(st.bytes))")
+                stack.addArrangedSubview(head)
+                head.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -16).isActive = true
+                head.heightAnchor.constraint(equalToConstant: 26).isActive = true
+                dayHeaders[dk] = head
+            }
             let sizeText = info.map { "\($0.width) × \($0.height)" } ?? "图片"
             let edited = PinRecords.get(url.lastPathComponent)?.edited == true
             let hasBackup = FileManager.default.fileExists(
@@ -541,6 +671,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         infoLabel.stringValue = "\(list.count) 条 · \(History.sizeText())"
         refreshOrphans()
         needsKeyWindowHint()
+        syncRail()
     }
 
     /// 启动时窗口还没 key，先把第一行当光标位，按方向键就能动
@@ -627,6 +758,9 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         let w = DispatchWorkItem { [weak self] in
             HistoryRowView.hoverAllowed = true
             self?.rows.forEach { $0.needsDisplay = true }
+            if let self {
+                Settings.historyScrollY = Double(self.scroll.contentView.bounds.origin.y)
+            }
         }
         scrollSettle = w
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: w)
@@ -1795,5 +1929,114 @@ final class HistoryRowView: NSView, NSDraggingSource {
                 x = chip.minX - 5
             }
         }
+    }
+}
+
+/// 按日期分节的小标题：「今天 · 12-18 周四」+「12 张 · 8.3 MB」
+final class DayHeaderView: NSView {
+    let titleText: String
+    private let detailText: String
+
+    init(title: String, detail: String) {
+        titleText = title
+        detailText = detail
+        super.init(frame: .zero)
+    }
+    required init?(coder: NSCoder) { fatalError() }
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        let attrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 11.5, weight: .semibold),
+            .foregroundColor: NSColor.secondaryLabelColor
+        ]
+        let dAttrs: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 10.5),
+            .foregroundColor: NSColor.tertiaryLabelColor
+        ]
+        let t = titleText as NSString
+        let d = detailText as NSString
+        let th = t.size(withAttributes: attrs)
+        t.draw(at: NSPoint(x: 2, y: (bounds.height - th.height) / 2), withAttributes: attrs)
+        let dh = d.size(withAttributes: dAttrs)
+        d.draw(at: NSPoint(x: bounds.width - dh.width - 2, y: (bounds.height - dh.height) / 2),
+               withAttributes: dAttrs)
+        // 底部一条极淡的分隔线
+        NSColor.separatorColor.withAlphaComponent(0.25).setFill()
+        NSRect(x: 2, y: bounds.height - 1, width: bounds.width - 4, height: 1).fill()
+    }
+}
+
+/// 右侧的「一天一个点」时间轴：点一下跳到那天
+final class DayRailView: NSView {
+    var days: [String] = []
+    var contentHeight: CGFloat = 0
+    var viewportHeight: CGFloat = 0
+    var onPick: ((Int) -> Void)?
+
+    private var dotY: [CGFloat] = []
+    private var hovered = -1
+
+    override var isFlipped: Bool { true }
+
+    override func draw(_ dirtyRect: NSRect) {
+        guard !days.isEmpty else { dotY = []; return }
+        let usable = max(1, bounds.height - 8)
+        var ys: [CGFloat] = []
+        for i in days.indices {
+            let p = days.count == 1 ? 0 : CGFloat(i) / CGFloat(days.count - 1)
+            ys.append(4 + usable * p)
+        }
+        dotY = ys
+
+        let line = NSBezierPath()
+        line.move(to: NSPoint(x: bounds.midX, y: 4))
+        line.line(to: NSPoint(x: bounds.midX, y: bounds.height - 4))
+        NSColor.separatorColor.withAlphaComponent(0.45).setStroke()
+        line.lineWidth = 1
+        line.stroke()
+
+        for (i, y) in ys.enumerated() {
+            let r: CGFloat = (i == hovered) ? 3.6 : 2.2
+            let dot = NSBezierPath(ovalIn: NSRect(x: bounds.midX - r, y: y - r, width: r * 2, height: r * 2))
+            (i == hovered ? NSColor.controlAccentColor : NSColor.secondaryLabelColor).setFill()
+            dot.fill()
+        }
+    }
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        trackingAreas.forEach(removeTrackingArea)
+        addTrackingArea(NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow],
+                                       owner: self, userInfo: nil))
+    }
+
+    override func mouseMoved(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let i = nearestIndex(p.y)
+        if i != hovered { hovered = i; needsDisplay = true }
+        toolTip = (i >= 0 && days.indices.contains(i)) ? days[i] : nil
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        if hovered != -1 { hovered = -1; needsDisplay = true }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        let p = convert(event.locationInWindow, from: nil)
+        let i = nearestIndex(p.y)
+        if i >= 0 { onPick?(i) }
+    }
+
+    private func nearestIndex(_ y: CGFloat) -> Int {
+        guard !dotY.isEmpty else { return -1 }
+        var best = -1
+        var bestD: CGFloat = 14
+        for (i, dy) in dotY.enumerated() {
+            let d = abs(dy - y)
+            if d < bestD { bestD = d; best = i }
+        }
+        return best
     }
 }

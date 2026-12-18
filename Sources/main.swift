@@ -1638,6 +1638,48 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-histgroup") {
+            // 1.11.39 自检：按日期分节（今天 / 昨天 / 更早）与每节的张数·占用
+            func swatch2(_ c: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 100, height: 70))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: 100, height: 70).fill(); im.unlockFocus()
+                return im
+            }
+            var made: [URL] = []
+            for c in [NSColor.systemGreen, .systemOrange, .systemPurple] {
+                guard let u = History.add(swatch2(c)) else {
+                    print("写入失败"); NSApp.terminate(nil); return
+                }
+                made.append(u); usleep(30000)
+            }
+            // 三个文件分别伪装成 今天 / 昨天 / 3 天前
+            let cal = Calendar.current
+            let now = Date()
+            let offsets = [0, -1, -3]
+            for (i, u) in made.enumerated() {
+                if let d = cal.date(byAdding: .day, value: offsets[i], to: now) {
+                    try? FileManager.default.setAttributes([.modificationDate: d], ofItemAtPath: u.path)
+                }
+            }
+            Settings.historyFilter = 0
+            Settings.historySearch = ""
+            Settings.historySort = 0
+            let p = HistoryPanelController()
+            p.apply(filter: .all)
+            p.apply(search: "")
+            let g = p.debugDayGroups()
+            print("共分 \(g.count) 天（至少 3 天：今天 / 昨天 / 3 天前，其余是历史里本来就有的）：")
+            for line in g.prefix(4) { print("  \(line)") }
+            print("第一行是今天吗：\(g.first?.hasPrefix("今天") == true)")
+            print("第二行是昨天吗：\(g.dropFirst().first?.hasPrefix("昨天") == true)")
+            for u in made { History.delete(u.lastPathComponent) }
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-histprune") {
             // 1.11.37 自检：清理规则（条数 / 天数 / 保护标签）、计划与实际删除一致
             func sw6(_ c: NSColor) -> NSImage {
@@ -3110,6 +3152,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             historyPanel = p
         }
+        historyPanel?.armScrollRestore()
         historyPanel?.reload()
         historyPanel?.showWindow(nil)
         historyPanel?.window?.makeKeyAndOrderFront(nil)

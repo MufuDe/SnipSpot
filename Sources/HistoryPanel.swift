@@ -1,5 +1,15 @@
 import AppKit
 
+/// 面板窗口：把键盘事件交给 controller（方向键 / 空格 / Delete 都得能用）
+final class HistoryWindow: NSWindow {
+    var keyHandler: ((NSEvent) -> Bool)?
+
+    override func keyDown(with event: NSEvent) {
+        if keyHandler?(event) == true { return }
+        super.keyDown(with: event)
+    }
+}
+
 /// 截屏历史面板：菜单里那些小缩略图太挤，这里给一整面能看能删的墙
 final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
@@ -11,7 +21,8 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     private var filter: Filter = .all
     private let seg = NSSegmentedControl(labels: ["全部", "原图", "已标注"],
                                          trackingMode: .selectOne, target: nil, action: nil)
-    private let countLabel = NSTextField(labelWithString: "")
+    private let search = NSSearchField()
+    private let infoLabel = NSTextField(labelWithString: "")
     private let scroll = NSScrollView()
     private let stack = NSStackView()
     /// 滚动区里的容器：AppKit 的 StackView 不是 flipped，直接当 documentView 会从下往上排
@@ -19,12 +30,19 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     private let orphanLabel = NSTextField(labelWithString: "")
     private var orphanButton: NSButton!
 
+    /// 当前列表（和屏幕上那批行的顺序一一对应）
+    private var rows: [HistoryRowView] = []
+    private var urls: [URL] = []
+    /// 选中下标；focus 是键盘光标那一行
+    private var selected = Set<Int>()
+    private var focus: Int = -1
+
     convenience init() {
-        let win = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 470, height: 600),
-                           styleMask: [.titled, .closable, .resizable, .miniaturizable],
-                           backing: .buffered, defer: false)
+        let win = HistoryWindow(contentRect: NSRect(x: 0, y: 0, width: 540, height: 620),
+                                styleMask: [.titled, .closable, .resizable, .miniaturizable],
+                                backing: .buffered, defer: false)
         win.title = "截屏历史"
-        win.minSize = NSSize(width: 380, height: 320)
+        win.minSize = NSSize(width: 420, height: 340)
         self.init(window: win)
         win.delegate = self
         build()
@@ -33,6 +51,9 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         }
         win.setFrameAutosaveName("HistoryPanel")
         reload()
+        win.keyHandler = { [weak self] event in
+            self?.handleKey(event) ?? false
+        }
     }
 
     // MARK: - 界面
@@ -46,13 +67,17 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         seg.target = self
         seg.action = #selector(filterChanged)
         seg.selectedSegment = 0
+        seg.segmentStyle = .texturedRounded
         seg.translatesAutoresizingMaskIntoConstraints = false
         top.addSubview(seg)
 
-        countLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
-        countLabel.textColor = .secondaryLabelColor
-        countLabel.translatesAutoresizingMaskIntoConstraints = false
-        top.addSubview(countLabel)
+        search.placeholderString = "搜索文件名 / 尺寸"
+        search.target = self
+        search.action = #selector(searchChanged)
+        search.sendsSearchStringImmediately = true
+        search.controlSize = .small
+        search.translatesAutoresizingMaskIntoConstraints = false
+        top.addSubview(search)
 
         let openFolder = NSButton(title: "打开文件夹", target: self,
                                   action: #selector(openFolder))
@@ -86,10 +111,16 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
         let bottom = NSView()
         bottom.translatesAutoresizingMaskIntoConstraints = false
+        infoLabel.font = NSFont.monospacedDigitSystemFont(ofSize: 11.5, weight: .regular)
+        infoLabel.textColor = .secondaryLabelColor
+        infoLabel.translatesAutoresizingMaskIntoConstraints = false
+        bottom.addSubview(infoLabel)
+
         orphanLabel.font = NSFont.systemFont(ofSize: 11.5)
         orphanLabel.textColor = .secondaryLabelColor
         orphanLabel.translatesAutoresizingMaskIntoConstraints = false
         bottom.addSubview(orphanLabel)
+
         orphanButton = NSButton(title: "清理孤立备份", target: self, action: #selector(cleanOrphans))
         orphanButton.bezelStyle = .rounded
         orphanButton.controlSize = .small
@@ -105,8 +136,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
             seg.leadingAnchor.constraint(equalTo: top.leadingAnchor),
             seg.centerYAnchor.constraint(equalTo: top.centerYAnchor),
-            countLabel.leadingAnchor.constraint(equalTo: seg.trailingAnchor, constant: 12),
-            countLabel.centerYAnchor.constraint(equalTo: top.centerYAnchor),
+            search.leadingAnchor.constraint(equalTo: seg.trailingAnchor, constant: 10),
+            search.centerYAnchor.constraint(equalTo: top.centerYAnchor),
+            search.widthAnchor.constraint(greaterThanOrEqualToConstant: 172),
+            openFolder.leadingAnchor.constraint(equalTo: search.trailingAnchor, constant: 8),
             openFolder.trailingAnchor.constraint(equalTo: top.trailingAnchor),
             openFolder.centerYAnchor.constraint(equalTo: top.centerYAnchor),
 
@@ -120,7 +153,9 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             bottom.heightAnchor.constraint(equalToConstant: 26),
             bottom.bottomAnchor.constraint(equalTo: content.bottomAnchor, constant: -14),
 
-            orphanLabel.leadingAnchor.constraint(equalTo: bottom.leadingAnchor),
+            infoLabel.leadingAnchor.constraint(equalTo: bottom.leadingAnchor),
+            infoLabel.centerYAnchor.constraint(equalTo: bottom.centerYAnchor),
+            orphanLabel.leadingAnchor.constraint(equalTo: infoLabel.trailingAnchor, constant: 14),
             orphanLabel.centerYAnchor.constraint(equalTo: bottom.centerYAnchor),
             orphanButton.trailingAnchor.constraint(equalTo: bottom.trailingAnchor),
             orphanButton.centerYAnchor.constraint(equalTo: bottom.centerYAnchor)
@@ -131,28 +166,63 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
     // MARK: - 数据
 
-    /// 当前筛选下要显示的条目
+    /// 搜索框里的词：文件名、宽×高、日期都能命中
+    private func matches(_ url: URL, info: CaptureThumbnail.Info?, query: String) -> Bool {
+        guard !query.isEmpty else { return true }
+        let q = query.lowercased()
+        let name = url.lastPathComponent.lowercased()
+        let size = info.map { "\($0.width) × \($0.height)" } ?? ""
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "zh_CN")
+        fmt.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let date = (try? url.resourceValues(forKeys: [.contentModificationDateKey]))?
+            .contentModificationDate ?? Date()
+        return name.contains(q) || size.contains(q) || fmt.string(from: date).contains(q)
+    }
+
+    /// 当前筛选 + 搜索下要显示的条目
     func visibleFiles() -> [URL] {
         let all = History.files()
+        let q = search.stringValue.trimmingCharacters(in: .whitespaces)
+        var list = all
         switch filter {
-        case .all: return all
-        case .original: return all.filter { PinRecords.get($0.lastPathComponent)?.edited != true }
-        case .edited: return all.filter { PinRecords.get($0.lastPathComponent)?.edited == true }
+        case .all: break
+        case .original: list = all.filter { PinRecords.get($0.lastPathComponent)?.edited != true }
+        case .edited: list = all.filter { PinRecords.get($0.lastPathComponent)?.edited == true }
+        }
+        guard !q.isEmpty else { return list }
+        return list.filter { matches($0, info: CaptureThumbnail.load(url: $0), query: q) }
+    }
+
+    /// 顶栏三段上的计数：全部 / 原图 / 已标注
+    private func updateSegmentLabels() {
+        let all = History.files()
+        let edited = all.filter { PinRecords.get($0.lastPathComponent)?.edited == true }.count
+        let labels = ["全部 \(all.count)", "原图 \(all.count - edited)", "已标注 \(edited)"]
+        for (i, t) in labels.enumerated() {
+            seg.setLabel(t, forSegment: i)
+            seg.setWidth(0, forSegment: i)
         }
     }
 
     func reload() {
-        guard isWindowLoaded, let win = window else { return }
-        _ = win
+        guard isWindowLoaded, window != nil else { return }
+        updateSegmentLabels()
+        let keep = Set(urls.enumerated().filter { selected.contains($0.offset) }
+                        .map { $0.element.path })
         for v in stack.arrangedSubviews {
             stack.removeArrangedSubview(v)
             v.removeFromSuperview()
         }
+        rows.removeAll()
+        urls.removeAll()
+        selected.removeAll()
+
         let list = visibleFiles()
-        countLabel.stringValue = "\(list.count) 条 · \(History.sizeText())"
         if list.isEmpty {
-            let empty = NSTextField(labelWithString: filter == .edited
-                                    ? "还没有标注过的截屏" : "这里还没有截屏")
+            let empty = NSTextField(labelWithString: search.stringValue.isEmpty
+                                    ? (filter == .edited ? "还没有标注过的截屏" : "这里还没有截屏")
+                                    : "没有匹配的截屏")
             empty.textColor = .tertiaryLabelColor
             empty.font = NSFont.systemFont(ofSize: 12.5)
             empty.alignment = .center
@@ -178,19 +248,34 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
                                         ? (hasBackup ? "已标注 · 有原图备份" : "已标注")
                                         : "原图",
                                      edited: edited)
-            row.onClick = { [weak self] in
-                guard let self else { return }
-                self.onPin?(url)
+            let index = urls.count
+            row.onClick = { [weak self] shift in
+                self?.select(index, extend: shift)
             }
             row.onRightClick = { [weak self, weak row] point in
                 guard let self, let row else { return }
+                if !self.selected.contains(index) { self.select(index, extend: false) }
                 self.showMenu(for: url, at: point, in: row)
             }
             stack.addArrangedSubview(row)
             row.widthAnchor.constraint(equalTo: stack.widthAnchor, constant: -16).isActive = true
             row.heightAnchor.constraint(equalToConstant: 64).isActive = true
+            rows.append(row)
+            urls.append(url)
+            if keep.contains(url.path) {
+                selected.insert(index)
+                row.isSelected = true
+            }
         }
+        if focus >= urls.count { focus = urls.count - 1 }
+        infoLabel.stringValue = "\(list.count) 条 · \(History.sizeText())"
         refreshOrphans()
+        needsKeyWindowHint()
+    }
+
+    /// 启动时窗口还没 key，先把第一行当光标位，按方向键就能动
+    private func needsKeyWindowHint() {
+        if focus < 0, !urls.isEmpty { focus = 0 }
     }
 
     private func refreshOrphans() {
@@ -199,10 +284,84 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         orphanButton.isEnabled = n > 0
     }
 
+    // MARK: - 选择与键盘
+
+    private func select(_ index: Int, extend: Bool) {
+        guard urls.indices.contains(index) else { return }
+        if extend, focus >= 0, focus < urls.count {
+            let lo = min(focus, index), hi = max(focus, index)
+            selected = Set(lo...hi)
+        } else {
+            selected = [index]
+        }
+        focus = index
+        applySelectionVisuals()
+    }
+
+    private func applySelectionVisuals() {
+        for (i, row) in rows.enumerated() { row.isSelected = selected.contains(i) }
+    }
+
+    private func scrollToFocus() {
+        guard rows.indices.contains(focus) else { return }
+        rows[focus].scrollToVisible(rows[focus].bounds)
+    }
+
+    /// 方向键移动、空格/回车贴回、Delete 删、⌘A 全选
+    private func handleKey(_ event: NSEvent) -> Bool {
+        guard !urls.isEmpty else { return false }
+        let mods = event.modifierFlags.intersection(.deviceIndependentFlagsMask)
+        switch event.keyCode {
+        case 126:   // ↑
+            focus = max(0, focus - 1)
+            select(focus, extend: mods.contains(.shift))
+            scrollToFocus()
+            return true
+        case 125:   // ↓
+            focus = min(urls.count - 1, focus + 1)
+            select(focus, extend: mods.contains(.shift))
+            scrollToFocus()
+            return true
+        case 49, 36:   // 空格 / 回车
+            if urls.indices.contains(focus) { onPin?(urls[focus]) }
+            return true
+        case 51, 117:   // Delete / Forward Delete
+            if mods.contains(.command) || mods.contains(.option) { deleteSelected() } else { deleteSelected() }
+            return true
+        default:
+            if event.charactersIgnoringModifiers?.lowercased() == "a", mods.contains(.command) {
+                selected = Set(0..<urls.count)
+                applySelectionVisuals()
+                return true
+            }
+            return false
+        }
+    }
+
     // MARK: - 动作
 
     @objc private func filterChanged() {
         apply(filter: Filter(rawValue: seg.selectedSegment) ?? .all)
+    }
+
+    @objc private func searchChanged() {
+        reload()
+    }
+
+    /// 设搜索词并刷新（自检走这里）
+    func apply(search text: String) {
+        search.stringValue = text
+        reload()
+    }
+
+    /// 选中某一行（自检走这里；extend = 按住 shift 连选）
+    func selectRow(_ index: Int, extend: Bool) {
+        select(index, extend: extend)
+    }
+
+    /// 当前选中的文件（自检用来核对连选范围）
+    func selectedURLs() -> [URL] {
+        selected.sorted().compactMap { urls.indices.contains($0) ? urls[$0] : nil }
     }
 
     /// 切筛选并刷新（自检也走这里，保证测的就是界面走的那条路）
@@ -225,12 +384,45 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         reload()
     }
 
+    /// 删当前选中的（可能多条）；有条目带原图备份时先问一句
+    private func deleteSelected() {
+        let keys = selected.sorted().compactMap { urls.indices.contains($0) ? urls[$0] : nil }
+        guard !keys.isEmpty else { return }
+        if keys.count > 1 {
+            let withBackup = keys.filter {
+                FileManager.default.fileExists(
+                    atPath: History.originalsDirectory.appendingPathComponent($0.lastPathComponent).path)
+            }.count
+            let a = NSAlert()
+            a.messageText = "删掉这 \(keys.count) 条截屏？"
+            a.informativeText = withBackup > 0
+                ? "其中 \(withBackup) 条有原图备份，会一起删掉，删了找不回来。"
+                : "删了找不回来。"
+            a.addButton(withTitle: "删除")
+            a.addButton(withTitle: "取消")
+            guard a.runModal() == .alertFirstButtonReturn else { return }
+        }
+        var n = 0
+        for url in keys where History.delete(url.lastPathComponent) { n += 1 }
+        Log.write("动作：面板删除 \(n) 条截屏")
+        Toast.show(n > 1 ? "删掉了 \(n) 条" : "删掉了这一条")
+        reload()
+    }
+
     private func showMenu(for url: URL, at point: NSPoint, in view: NSView) {
         let menu = NSMenu()
         let key = url.lastPathComponent
         let backup = History.originalsDirectory.appendingPathComponent(key)
         let hasBackup = FileManager.default.fileExists(atPath: backup.path)
 
+        let multi = selected.count > 1
+        if multi {
+            let del = NSMenuItem(title: "删除选中的 \(selected.count) 条",
+                                 action: #selector(menuDeleteSelected), keyEquivalent: "")
+            del.target = self
+            menu.addItem(del)
+            menu.addItem(.separator())
+        }
         let pin = NSMenuItem(title: "贴回屏幕", action: #selector(menuPin(_:)), keyEquivalent: "")
         pin.target = self
         pin.representedObject = url
@@ -258,6 +450,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         del.representedObject = url
         menu.addItem(del)
         menu.popUp(positioning: nil, at: point, in: view)
+    }
+
+    @objc private func menuDeleteSelected() {
+        deleteSelected()
     }
 
     @objc private func menuPin(_ sender: NSMenuItem) {
@@ -340,7 +536,9 @@ final class HistoryRowView: NSView {
     private let edited: Bool
     private var hovered = false
     private var tracking: NSTrackingArea?
-    var onClick: (() -> Void)?
+    var isSelected = false { didSet { needsDisplay = true } }
+    /// 点一下：参数是「按住 shift」（连选）
+    var onClick: ((Bool) -> Void)?
     var onRightClick: ((NSPoint) -> Void)?
 
     init(thumb: NSImage?, ratio: CGFloat?, title: String, subtitle: String, edited: Bool) {
@@ -378,13 +576,15 @@ final class HistoryRowView: NSView {
             onRightClick?(event.locationInWindow)
             return
         }
-        let act = onClick
-        DispatchQueue.main.async { act?() }
+        onClick?(event.modifierFlags.contains(.shift))
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        if hovered {
-            NSColor.controlAccentColor.withAlphaComponent(0.85).setFill()
+        if isSelected {
+            NSColor.controlAccentColor.withAlphaComponent(0.55).setFill()
+            NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6).fill()
+        } else if hovered {
+            NSColor.controlAccentColor.withAlphaComponent(0.16).setFill()
             NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 6, yRadius: 6).fill()
         }
         let box = NSRect(x: 12, y: 10, width: 76, height: 44)
@@ -405,14 +605,13 @@ final class HistoryRowView: NSView {
             thumb.draw(in: r, from: .zero, operation: .sourceOver, fraction: 1)
         }
 
-        let fg: NSColor = hovered ? .white : .labelColor
         let titleAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.monospacedDigitSystemFont(ofSize: 12.5, weight: .regular),
-            .foregroundColor: fg
+            .foregroundColor: NSColor.labelColor
         ]
         let subAttrs: [NSAttributedString.Key: Any] = [
             .font: NSFont.systemFont(ofSize: 11, weight: .regular),
-            .foregroundColor: hovered ? NSColor.white.withAlphaComponent(0.85) : NSColor.secondaryLabelColor
+            .foregroundColor: NSColor.secondaryLabelColor
         ]
         (title as NSString).draw(at: NSPoint(x: box.maxX + 12, y: 14), withAttributes: titleAttrs)
         let sub = (edited ? "✎ " : "") + subtitle

@@ -30,11 +30,13 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     /// 滚动区里的容器：AppKit 的 StackView 不是 flipped，直接当 documentView 会从下往上排
     private let canvas = FlippedCanvas()
     private let sortPop = NSPopUpButton(frame: .zero, pullsDown: false)
-    private let tagPop = NSPopUpButton(frame: .zero, pullsDown: false)
+    private let tagChips = NSStackView()
+    private let addTagButton = NSButton(frame: .zero)
     private let manageButton = NSButton(frame: .zero)
     private var tagWatcher: TagPopWatcher?
     /// 当前标签筛选（nil = 不过滤）
-    private var tagFilter: String?
+    /// 多标签筛选：多个标签取交集（同时带这几个标签才留下）
+    private var tagFilters: Set<String> = Set(Settings.historyTags)
     /// 下拉里实际列出的标签（顺序和下标对应）
     private var tagOptions: [String] = []
     private let orphanLabel = NSTextField(labelWithString: "")
@@ -118,24 +120,27 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
         let tagRow = NSView()
         tagRow.translatesAutoresizingMaskIntoConstraints = false
-        tagPop.controlSize = .small
-        tagPop.font = NSFont.systemFont(ofSize: 11)
-        tagPop.target = self
-        tagPop.action = #selector(tagChanged)
-        tagPop.translatesAutoresizingMaskIntoConstraints = false
-        tagRow.addSubview(tagPop)
         let tagHint = NSTextField(labelWithString: "按标签筛")
         tagHint.font = NSFont.systemFont(ofSize: 11)
         tagHint.textColor = .tertiaryLabelColor
         tagHint.translatesAutoresizingMaskIntoConstraints = false
         tagRow.addSubview(tagHint)
-        NSLayoutConstraint.activate([
-            tagHint.leadingAnchor.constraint(equalTo: tagRow.leadingAnchor),
-            tagHint.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor),
-            tagPop.leadingAnchor.constraint(equalTo: tagHint.trailingAnchor, constant: 8),
-            tagPop.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor),
-            tagPop.widthAnchor.constraint(equalToConstant: 150)
-        ])
+
+        tagChips.orientation = .horizontal
+        tagChips.spacing = 4
+        tagChips.alignment = .centerY
+        tagChips.translatesAutoresizingMaskIntoConstraints = false
+        tagRow.addSubview(tagChips)
+
+        addTagButton.title = "＋ 标签"
+        addTagButton.controlSize = .small
+        addTagButton.font = NSFont.systemFont(ofSize: 11)
+        addTagButton.bezelStyle = .inline
+        addTagButton.target = self
+        addTagButton.action = #selector(showTagPicker(_:))
+        addTagButton.translatesAutoresizingMaskIntoConstraints = false
+        tagRow.addSubview(addTagButton)
+
         manageButton.title = "管理…"
         manageButton.controlSize = .small
         manageButton.font = NSFont.systemFont(ofSize: 11)
@@ -144,9 +149,17 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         manageButton.action = #selector(menuManageTags)
         manageButton.translatesAutoresizingMaskIntoConstraints = false
         tagRow.addSubview(manageButton)
+
         NSLayoutConstraint.activate([
-            manageButton.leadingAnchor.constraint(equalTo: tagPop.trailingAnchor, constant: 8),
-            manageButton.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor)
+            tagHint.leadingAnchor.constraint(equalTo: tagRow.leadingAnchor),
+            tagHint.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor),
+            tagChips.leadingAnchor.constraint(equalTo: tagHint.trailingAnchor, constant: 8),
+            tagChips.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor),
+            addTagButton.leadingAnchor.constraint(equalTo: tagChips.trailingAnchor, constant: 6),
+            addTagButton.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor),
+            manageButton.leadingAnchor.constraint(equalTo: addTagButton.trailingAnchor, constant: 6),
+            manageButton.centerYAnchor.constraint(equalTo: tagRow.centerYAnchor),
+            manageButton.trailingAnchor.constraint(lessThanOrEqualTo: tagRow.trailingAnchor)
         ])
         content.addSubview(tagRow)
 
@@ -275,43 +288,111 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         if !q.isEmpty {
             list = list.filter { matches($0, info: CaptureThumbnail.load(url: $0), query: q) }
         }
-        if let tag = tagFilter {
-            list = list.filter { PinRecords.tags($0.lastPathComponent).contains(tag) }
+        if !tagFilters.isEmpty {
+            let need = tagFilters
+            list = list.filter { need.isSubset(of: Set(PinRecords.tags($0.lastPathComponent))) }
         }
         return sortFiles(list)
     }
 
-    /// 标签下拉：没标签时禁用；当前筛的标签不在了就退回「全部标签」
+    /// chips 行：每个在筛的标签一颗可点掉的块；「＋ 标签」菜单里勾选全部标签
     private func refreshTags() {
         let all = PinRecords.allTags()
         tagOptions = all
-        // 正在筛的标签如果已经被删干净了，仍然列出来（后面标「已无」），否则列表会莫名退回全部
-        if let cur = tagFilter, !all.contains(cur) { tagOptions.append(cur) }
-        tagPop.removeAllItems()
-        tagPop.addItem(withTitle: all.isEmpty ? "还没有标签" : "全部标签")
-        for t in tagOptions {
-            tagPop.addItem(withTitle: all.contains(t) ? t : t + "（已无）")
+        // 正在筛但已经被删干净的标签也留着（标「已无」），否则筛着筛着会莫名变回全部
+        for t in tagFilters where !all.contains(t) { tagOptions.append(t) }
+        addTagButton.isEnabled = !tagOptions.isEmpty
+        addTagButton.title = tagOptions.isEmpty ? "还没有标签" : "＋ 标签"
+
+        for v in tagChips.arrangedSubviews {
+            tagChips.removeArrangedSubview(v)
+            v.removeFromSuperview()
         }
-        tagPop.isEnabled = !tagOptions.isEmpty
-        if let cur = tagFilter, let i = tagOptions.firstIndex(of: cur) {
-            tagPop.selectItem(at: i + 1)
-        } else {
-            tagPop.selectItem(at: 0)
+        let ordered = tagOptions.filter { tagFilters.contains($0) }
+        let shown = ordered.prefix(4)
+        for t in shown {
+            let b = NSButton(title: "\(t)  ✕", target: self, action: #selector(removeChip(_:)))
+            b.controlSize = .small
+            b.font = NSFont.systemFont(ofSize: 11)
+            b.bezelStyle = .roundRect
+            b.contentTintColor = .controlAccentColor
+            b.identifier = NSUserInterfaceItemIdentifier(t)
+            tagChips.addArrangedSubview(b)
+        }
+        if ordered.count > shown.count {
+            let more = NSButton(title: "+\(ordered.count - shown.count)",
+                                target: self, action: #selector(removeAllChips(_:)))
+            more.controlSize = .small
+            more.font = NSFont.systemFont(ofSize: 11)
+            more.bezelStyle = .roundRect
+            more.toolTip = "还有 \(ordered.count - shown.count) 个标签在筛，点一下全清"
+            tagChips.addArrangedSubview(more)
         }
     }
 
-    @objc private func tagChanged() {
-        let idx = tagPop.indexOfSelectedItem
-        tagFilter = (idx >= 1 && idx - 1 < tagOptions.count) ? tagOptions[idx - 1] : nil
+    @objc private func removeChip(_ sender: NSButton) {
+        guard let t = sender.identifier?.rawValue else { return }
+        tagFilters.remove(t)
+        saveTagFilters()
         reload()
     }
 
-    /// 自检用：当前标签筛选
-    var currentTag: String? { tagFilter }
+    @objc private func removeAllChips(_ sender: NSButton) {
+        tagFilters.removeAll()
+        saveTagFilters()
+        reload()
+    }
+
+    /// 「＋ 标签」：勾选式菜单，勾上就是加进筛选（取交集）
+    @objc private func showTagPicker(_ sender: NSButton) {
+        let menu = NSMenu()
+        if tagOptions.isEmpty {
+            let none = NSMenuItem(title: "还没有标签", action: nil, keyEquivalent: "")
+            none.isEnabled = false
+            menu.addItem(none)
+        }
+        for t in tagOptions {
+            let it = NSMenuItem(title: PinRecords.allTags().contains(t) ? t : t + "（已无）",
+                                action: #selector(toggleTagFromPicker(_:)), keyEquivalent: "")
+            it.target = self
+            it.representedObject = t
+            it.state = tagFilters.contains(t) ? .on : .off
+            menu.addItem(it)
+        }
+        if !tagFilters.isEmpty {
+            menu.addItem(.separator())
+            let clear = NSMenuItem(title: "清空标签筛选", action: #selector(removeAllChips(_:)), keyEquivalent: "")
+            clear.target = self
+            menu.addItem(clear)
+        }
+        menu.popUp(positioning: nil, at: NSPoint(x: 0, y: sender.bounds.height + 4), in: sender)
+    }
+
+    @objc private func toggleTagFromPicker(_ sender: NSMenuItem) {
+        guard let t = sender.representedObject as? String else { return }
+        if tagFilters.contains(t) { tagFilters.remove(t) } else { tagFilters.insert(t) }
+        saveTagFilters()
+        reload()
+    }
+
+    private func saveTagFilters() {
+        Settings.historyTags = Array(tagFilters).sorted()
+    }
+
+    /// 自检用：当前标签筛选（多标签时给第一个）
+    var currentTag: String? { tagFilters.sorted().first }
+    var currentTags: [String] { tagFilters.sorted() }
+
+    /// 自检用：直接塞一组筛选标签
+    func setTagsForTesting(_ tags: [String]) {
+        tagFilters = Set(tags)
+        saveTagFilters()
+        reload()
+    }
 
     /// 自检用：设标签筛选（nil = 全部）
     func apply(tag: String?) {
-        tagFilter = tag
+        tagFilters = tag.map { [$0] } ?? []
         reload()
     }
 
@@ -704,6 +785,8 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     @objc private func resetFilterAndSearch() {
         search.stringValue = ""
         Settings.historySearch = ""
+        tagFilters.removeAll()
+        saveTagFilters()
         apply(filter: .all)
     }
 
@@ -1057,7 +1140,8 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
     @objc private func menuFilterByTag(_ sender: NSMenuItem) {
         guard let t = sender.representedObject as? String else { return }
-        tagFilter = t
+        tagFilters.insert(t)
+        saveTagFilters()
         reload()
     }
 
@@ -1120,7 +1204,11 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         let n = PinRecords.renameTag(old, to: field.stringValue)
         if n == 0 { Toast.show("名字没变"); return }
         Toast.show(field.stringValue == old ? "名字没变" : "「\(old)」→「\(field.stringValue)」，改了 \(n) 条")
-        if tagFilter == old { tagFilter = field.stringValue }
+        if tagFilters.contains(old) {
+            tagFilters.remove(old)
+            tagFilters.insert(field.stringValue)
+            saveTagFilters()
+        }
         reload()
         onChanged?()
     }

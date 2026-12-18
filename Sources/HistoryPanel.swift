@@ -334,7 +334,14 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         case .edited: list = all.filter { PinRecords.get($0.lastPathComponent)?.edited == true }
         }
         if !q.isEmpty {
-            list = list.filter { matches($0, info: CaptureThumbnail.load(url: $0), query: q) }
+            // 空格拆词，每个词各自按规则判断，全部命中才留下（「#项目A 1920x1080」这种叠加）
+            let tokens = q.split(whereSeparator: { $0 == " " || $0 == "\u{3000}" || $0 == "\t" })
+                          .map(String.init)
+                          .filter { !$0.isEmpty }
+            list = list.filter { url in
+                let info = CaptureThumbnail.load(url: url)
+                return tokens.allSatisfy { matches(url, info: info, query: $0) }
+            }
         }
         if !tagFilters.isEmpty {
             let need = tagFilters
@@ -522,7 +529,12 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     /// 自检用：当前列表分成几天、每节标题与条数
     /// 自检用：拿一条真实文件按 query 判断命不命中
     func debugMatch(_ url: URL, query: String) -> Bool {
-        matches(url, info: CaptureThumbnail.load(url: url), query: query)
+        let info = CaptureThumbnail.load(url: url)
+        let tokens = query.split(whereSeparator: { $0 == " " || $0 == "\u{3000}" || $0 == "\t" })
+                          .map(String.init)
+                          .filter { !$0.isEmpty }
+        guard !tokens.isEmpty else { return true }
+        return tokens.allSatisfy { matches(url, info: info, query: $0) }
     }
 
     /// 自检用：顶栏分段控件左缘 vs 列表里缩略图左缘（窗口坐标，应相等）

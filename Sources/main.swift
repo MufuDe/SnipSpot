@@ -1782,7 +1782,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             var cases: [(String, Bool)] = [("#项目A", true), ("#紧急", true), ("#项目B", false),
                                            ("\(rw)x\(rh)", true), ("\(rw)×\(rh)", true),
                                            ("\(rw + 7)x\(rh)", false),
-                                           ("SnipSpot-searchq", true), ("zzz-nothing", false)]
+                                           ("SnipSpot-searchq", true), ("zzz-nothing", false),
+                                           ("SnipSpot #项目A", true), ("SnipSpot #项目B", false),
+                                           ("\(rw)x\(rh) #紧急", true), ("\(rw)x\(rh) #项目B", false),
+                                           ("#项目A #紧急", true)]
             for (q, want) in cases {
                 let got = p.debugMatch(f, query: q)
                 print("搜索「\(q)」→ \(got ? "命中" : "不命中")（应 \(want ? "命中" : "不命中")）· \(got == want)")

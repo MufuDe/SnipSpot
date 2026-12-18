@@ -1579,6 +1579,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             // 删单条：a 删除后文件、记录都该消失
             let before = History.count()
             _ = History.delete(ka)
+            // 连选：先选第 0 行，再按住 shift 选第 2 行，应当三行全选（此时共 3 条）
+            panel.apply(filter: .all)
+            panel.apply(search: "")
+            panel.selectRow(0, extend: false)
+            panel.selectRow(2, extend: true)
+            print("shift 连选：\(panel.selectedURLs().count) 条（应为 3）")
+            // 搜索：按 c 的文件名片段过滤，只应剩它自己
+            let frag = String(kc.dropFirst(9).prefix(9))   // 日期时间那段
+            panel.apply(search: frag)
+            let hit = panel.visibleFiles().map { $0.lastPathComponent }
+            print("搜索「\(frag)」命中 \(hit.count) 条，含 c：\(hit.contains(kc))，含 a：\(hit.contains(ka))")
+            panel.apply(search: "不可能存在的词")
+            print("搜不到时列表为空：\(panel.visibleFiles().isEmpty)")
+            panel.apply(search: "")
             print("删除单条：\(before) → \(History.count())（应少 1）")
             print("删掉的文件还在：\(FileManager.default.fileExists(atPath: a.path))（应为 false）")
             print("删掉的记录还在：\(PinRecords.get(ka) != nil)（应为 false）")

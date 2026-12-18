@@ -180,7 +180,9 @@ final class OverlayView: NSView {
             }
             return "回车开始滚动捕获  ·  双击全屏  ·  Esc 退出"
         }
-        return autoCopyOnRelease
+        return ocrOnRelease
+            ? "点一下高亮的窗口，或拖动框选要识别的区域  ·  双击全屏  ·  Esc 退出"
+            : autoCopyOnRelease
             ? "松开鼠标即复制到剪贴板  ·  双击全屏  ·  Esc 退出"
             : "拖动框选  ·  双击全屏  ·  Esc 退出"
     }
@@ -414,6 +416,8 @@ final class OverlayView: NSView {
             if scrollOnRelease {
                 controller.startScroll(viewRect: bounds, screen: shot.screen)
                 controller.cancel()
+            } else if ocrOnRelease {
+                handoffOCR(bounds)
             } else if autoCopyOnRelease {
                 copyNow()
             } else {
@@ -739,11 +743,23 @@ final class OverlayView: NSView {
             suggestRect = suggestedWindowRect(for: r)
             scheduleCountdown()
             needsDisplay = true
+        } else if ocrOnRelease {
+            // 点一下自动识别出来的窗口 = 框好这块，跟拖出来一样直接进识别
+            rememberRegion()
+            handoffOCR(r)
         } else if autoCopyOnRelease {
             copyNow()
         } else {
             enterEditing()
         }
+    }
+
+    /// 把一块区域交给 OCR。自检时换成探针，免得真的去识别
+    static var debugOCRProbe: ((NSRect) -> Void)?
+
+    private func handoffOCR(_ r: NSRect) {
+        if let probe = OverlayView.debugOCRProbe { probe(r); return }
+        controller.finishOCR(from: self, rect: r)
     }
 
     /// 切换“自己的框 / 建议的窗口”时重新给一次倒计时，别让人刚移过去就被抓走
@@ -884,6 +900,10 @@ final class OverlayView: NSView {
             if event.keyCode == 36 || event.keyCode == 76 { // Enter
                 if scrollOnRelease, selRect.width > 3 {
                     startScrollNow()
+                    return true
+                }
+                if ocrOnRelease {
+                    handoffOCR(selRect.width > 3 ? selRect : bounds)
                     return true
                 }
                 selRect = bounds
@@ -1277,6 +1297,16 @@ final class OverlayView: NSView {
         selRect = r
         mode = .editing
         needsDisplay = true
+    }
+
+    /// 调试：走 mouseUp 里「点一下悬停识别出来的那块」那条分支
+    func debugHoverClick(_ r: NSRect) {
+        hoverPending = r
+        hoverPendingStart = NSPoint(x: r.midX, y: r.midY)
+        selRect = r
+        dragPoint = NSPoint(x: r.midX, y: r.midY)
+        startPoint = nil
+        acceptSelection(r)
     }
 
     func debugAnnotate() {

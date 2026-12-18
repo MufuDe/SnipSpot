@@ -67,6 +67,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 菜单栏「贴图组」子菜单（每次打开菜单前重建，张数才是最新的）
     private let pinGroupMenu = NSMenu()
     private var recentMenu = NSMenu()
+    /// 截屏历史面板（第一次打开时创建，之后复用）
+    private var historyPanel: HistoryPanelController?
     private var delayMenu = NSMenu()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -1536,6 +1538,67 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             return
         }
+        if CommandLine.arguments.contains("--show-histpanel") {
+            // 只为截图核对布局：开面板，12 秒后自己退出
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in
+                self?.openHistoryPanel()
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 12) {
+                print("面板已开"); fflush(stdout); NSApp.terminate(nil)
+            }
+            return
+        }
+        if CommandLine.arguments.contains("--test-histpanel") {
+            // 1.11.24 自检：历史面板的筛选 / 删单条 / 孤立备份识别
+            func swatch(_ color: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 120, height: 80))
+                im.lockFocus(); color.setFill()
+                NSRect(x: 0, y: 0, width: 120, height: 80).fill(); im.unlockFocus()
+                return im
+            }
+            guard let a = History.add(swatch(.systemTeal)),
+                  let b = History.add(swatch(.systemRed)),
+                  let c = History.add(swatch(.systemBlue)) else {
+                print("历史写入失败"); NSApp.terminate(nil); return
+            }
+            let ka = a.lastPathComponent, kb = b.lastPathComponent, kc = c.lastPathComponent
+            // b 当作「标注过」：备份 + ✎
+            History.backupOriginal(key: kb)
+            PinRecords.save(kb, origin: NSPoint(x: 300, y: 400), shadow: true,
+                            size: NSSize(width: 120, height: 80), edited: true)
+            let panel = HistoryPanelController()
+            panel.apply(filter: .all)
+            let allKeys = Set(panel.visibleFiles().map { $0.lastPathComponent })
+            panel.apply(filter: .edited)
+            let editedKeys = Set(panel.visibleFiles().map { $0.lastPathComponent })
+            panel.apply(filter: .original)
+            let originalKeys = Set(panel.visibleFiles().map { $0.lastPathComponent })
+            print("全部 含三条：\(allKeys.contains(ka) && allKeys.contains(kb) && allKeys.contains(kc))")
+            print("已标注筛选：只有 b 一个 → \(editedKeys == [kb])")
+            print("原图筛选：含 a/c、不含 b → \(originalKeys.contains(ka) && originalKeys.contains(kc) && !originalKeys.contains(kb))")
+            // 删单条：a 删除后文件、记录都该消失
+            let before = History.count()
+            _ = History.delete(ka)
+            print("删除单条：\(before) → \(History.count())（应少 1）")
+            print("删掉的文件还在：\(FileManager.default.fileExists(atPath: a.path))（应为 false）")
+            print("删掉的记录还在：\(PinRecords.get(ka) != nil)（应为 false）")
+            // 孤立备份识别 + 强制清理
+            let orphan = History.originalsDirectory.appendingPathComponent("孤零零.png")
+            try? FileManager.default.copyItem(at: c, to: orphan)
+            print("孤立备份识别：\(History.orphanBackups().count) 份（应为 1）")
+            History.pruneOriginalsForced(existing: Set(History.files().map { $0.lastPathComponent }))
+            print("强制清理后：\(History.orphanBackups().count) 份（应为 0），b 的备份还在：\(FileManager.default.fileExists(atPath: History.originalsDirectory.appendingPathComponent(kb).path))")
+            // 收尾
+            for k in [kb, kc] {
+                try? FileManager.default.removeItem(at: History.directory.appendingPathComponent(k))
+                try? FileManager.default.removeItem(at: History.originalsDirectory.appendingPathComponent(k))
+                PinRecords.remove(k)
+            }
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
         if CommandLine.arguments.contains("--test-promote") {
             // 1.11.23 自检：用原图替换历史 → 历史变回原图像素、备份被吃掉、✎ 消失；
             // keepOriginals=true 时裁剪不再删备份
@@ -2366,6 +2429,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return "清空截屏历史（\(n) 张 · \(History.sizeText())）"
     }
 
+    @objc private func openHistoryPanel() {
+        if historyPanel == nil {
+            let p = HistoryPanelController()
+            p.onPin = { url in
+                if !PinManager.pinRecent(url) {
+                    Toast.show("这张图读不出来了，改成用默认程序打开", duration: 2.4)
+                    NSWorkspace.shared.open(url)
+                }
+            }
+            historyPanel = p
+        }
+        historyPanel?.reload()
+        historyPanel?.showWindow(nil)
+        historyPanel?.window?.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
     @objc private func openHistoryFolder() {
         NSWorkspace.shared.open(History.directory)
     }
@@ -2424,6 +2504,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                                     keyEquivalent: "")
             folder.target = self
             recentMenu.addItem(folder)
+            let panel = NSMenuItem(title: "截屏历史面板…", action: #selector(openHistoryPanel),
+                                   keyEquivalent: "")
+            panel.target = self
+            recentMenu.addItem(panel)
             let originals = NSMenuItem(title: anyMarked ? "打开原图备份文件夹"
                                                         : "打开原图备份文件夹（暂无）",
                                        action: anyMarked ? #selector(openOriginalsFolder) : nil,

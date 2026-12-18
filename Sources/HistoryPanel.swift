@@ -111,6 +111,22 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         scroll.hasVerticalScroller = true
         scroll.drawsBackground = false
         scroll.translatesAutoresizingMaskIntoConstraints = false
+        canvas.onDropFiles = { [weak self] urls in
+            guard let self else { return 0 }
+            let n = History.importFiles(urls)
+            if n > 0 {
+                Toast.show(n > 1 ? "拖进来 \(n) 张" : "拖进来 1 张")
+                self.reload()
+                self.onChanged?()
+            } else {
+                Toast.show("这几张没读出来")
+            }
+            return n
+        }
+        canvas.onEmptyDoubleClick = { [weak self] in
+            guard let self else { return }
+            NSWorkspace.shared.open(History.directory)
+        }
         scroll.documentView = canvas
         content.addSubview(scroll)
 
@@ -287,6 +303,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             row.onClick = { [weak self] shift, command in
                 if command { self?.toggle(index) } else { self?.select(index, extend: shift) }
             }
+            row.dragURLs = { [weak self] in
+                guard let self else { return [url] }
+                return self.selected.contains(index) ? self.selectedFiles() : [url]
+            }
             row.onRightClick = { [weak self, weak row] point in
                 guard let self, let row else { return }
                 if !self.selected.contains(index) { self.select(index, extend: false) }
@@ -389,6 +409,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             if mods.contains(.command) || mods.contains(.option) { deleteSelected() } else { deleteSelected() }
             return true
         default:
+            if event.charactersIgnoringModifiers?.lowercased() == "o", mods.contains(.command) {
+                NSWorkspace.shared.open(History.directory)
+                return true
+            }
             if event.charactersIgnoringModifiers?.lowercased() == "i", mods.contains(.command) {
                 invertSelection()
                 return true
@@ -470,6 +494,12 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     var focusIndex: Int { focus }
     func toggleRowForTesting(_ index: Int) { toggle(index) }
     func invertForTesting() { invertSelection() }
+    /// 自检用：某一行拖出去会带哪些文件
+    func dragFilesForTesting(rowIndex: Int) -> [URL] {
+        guard rows.indices.contains(rowIndex) else { return [] }
+        return rows[rowIndex].dragURLsForTesting()
+    }
+
     /// 自检用：底栏文案（看「已选 N 条」有没有出现）
     var infoTextForTesting: String { infoLabel.stringValue }
 
@@ -728,10 +758,49 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 /// 从上往下排的滚动容器（AppKit 默认原点在左下，StackView 当 documentView 会倒着长）
 final class FlippedCanvas: NSView {
     override var isFlipped: Bool { true }
+
+    /// 从外面拖进图片 → 返回成功张数
+    var onDropFiles: (([URL]) -> Int)?
+    /// 双击空白处（行自己会吃掉点击，所以只有空白区会走到这儿）
+    var onEmptyDoubleClick: (() -> Void)?
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL])
+    }
+
+    required init?(coder: NSCoder) { fatalError() }
+
+    private func fileURLs(_ sender: NSDraggingInfo) -> [URL] {
+        let opts: [NSPasteboard.ReadingOptionKey: Any] = [.urlReadingFileURLsOnly: true]
+        let items = sender.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: opts) ?? []
+        return (items as? [URL] ?? []).filter {
+            ["png", "jpg", "jpeg", "heic", "tiff", "gif", "webp"].contains($0.pathExtension.lowercased())
+        }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(sender).isEmpty ? [] : .copy
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        fileURLs(sender).isEmpty ? [] : .copy
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        let urls = fileURLs(sender)
+        guard !urls.isEmpty else { return false }
+        return (onDropFiles?(urls) ?? 0) > 0
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        if event.clickCount == 2 { onEmptyDoubleClick?() }
+        else { super.mouseDown(with: event) }
+    }
 }
 
 /// 面板里的一行：缩略图 + 尺寸/时间 + 原图/已标注
-final class HistoryRowView: NSView {
+final class HistoryRowView: NSView, NSDraggingSource {
 
     private let thumb: NSImage?
     private let ratio: CGFloat?
@@ -744,6 +813,10 @@ final class HistoryRowView: NSView {
     /// 点一下：参数是「按住 shift」（连选）与「按住 ⌘/Ctrl」（切换这一行）
     var onClick: ((Bool, Bool) -> Void)?
     var onRightClick: ((NSPoint) -> Void)?
+    /// 拖这一行时要带出去的文件（选中多条时就是整批）
+    var dragURLs: (() -> [URL])?
+    private var downAt: NSPoint = .zero
+    private var draggingSession: NSDraggingSession?
 
     init(thumb: NSImage?, ratio: CGFloat?, title: String, subtitle: String, edited: Bool) {
         self.thumb = thumb
@@ -757,6 +830,9 @@ final class HistoryRowView: NSView {
     required init?(coder: NSCoder) { fatalError() }
 
     override var isFlipped: Bool { true }
+
+    /// 自检用：读到 dragURLs 实际返回的那批文件
+    func dragURLsForTesting() -> [URL] { dragURLs?() ?? [] }
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -780,7 +856,44 @@ final class HistoryRowView: NSView {
             onRightClick?(event.locationInWindow)
             return
         }
+        downAt = event.locationInWindow
         onClick?(event.modifierFlags.contains(.shift), event.modifierFlags.contains(.command))
+    }
+
+    /// 拖出阈值 4pt 才开始拖，免得手抖把「点一下」变成「拖出去」
+    override func mouseDragged(with event: NSEvent) {
+        guard draggingSession == nil else { return }
+        let dx = event.locationInWindow.x - downAt.x
+        let dy = event.locationInWindow.y - downAt.y
+        guard dx * dx + dy * dy > 16 else { return }
+        let urls = dragURLs?() ?? []
+        guard !urls.isEmpty else { return }
+
+        let items: [NSDraggingItem] = urls.enumerated().map { i, url in
+            let item = NSDraggingItem(pasteboardWriter: url as NSURL)
+            let icon = NSImage(contentsOf: url) ?? NSImage(size: NSSize(width: 64, height: 44))
+            let size = icon.size.width > 0 ? icon.size : NSSize(width: 64, height: 44)
+            let k = min(1.0, 120.0 / max(size.width, size.height))
+            let w = size.width * k, h = size.height * k
+            // 多张时叠着微微错开，看起来是一摞
+            let origin = NSPoint(x: 12 + CGFloat(i) * 6, y: 10 - CGFloat(i) * 4)
+            item.setDraggingFrame(NSRect(x: origin.x, y: origin.y, width: w, height: h),
+                                  contents: icon)
+            return item
+        }
+        let session = beginDraggingSession(with: items, event: event, source: self)
+        session.animatesToStartingPositionsOnCancelOrFail = true
+        draggingSession = session
+    }
+
+    func draggingSession(_ session: NSDraggingSession,
+                         sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .outsideApplication ? .copy : .copy
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt screenPoint: NSPoint,
+                         operation: NSDragOperation) {
+        draggingSession = nil
     }
 
     override func draw(_ dirtyRect: NSRect) {

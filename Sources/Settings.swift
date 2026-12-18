@@ -68,6 +68,18 @@ enum Settings {
     }
 
     /// 保存对话框是否沿用上次存到的目录（关掉就每次从默认目录重新选）
+    /// 历史面板上次停在哪个筛选（0 全部 / 1 原图 / 2 已标注）
+    static var historyFilter: Int {
+        get { min(2, max(0, UserDefaults.standard.object(forKey: "historyFilter") as? Int ?? 0)) }
+        set { UserDefaults.standard.set(min(2, max(0, newValue)), forKey: "historyFilter") }
+    }
+
+    /// 历史面板上次的搜索词（空 = 不过滤）
+    static var historySearch: String {
+        get { UserDefaults.standard.string(forKey: "historySearch") ?? "" }
+        set { UserDefaults.standard.set(newValue, forKey: "historySearch") }
+    }
+
     /// 原图备份（history/原始/）是否永久保留：默认 false = 跟着历史裁剪一起清
     static var keepOriginals: Bool {
         get { UserDefaults.standard.bool(forKey: "keepOriginals") }

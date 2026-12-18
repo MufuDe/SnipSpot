@@ -33,6 +33,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     private let tagChips = NSStackView()
     private let addTagButton = NSButton(frame: .zero)
     private let manageButton = NSButton(frame: .zero)
+    private let policyButton = NSButton(frame: .zero)
     private var tagWatcher: TagPopWatcher?
     /// 当前标签筛选（nil = 不过滤）
     /// 多标签筛选：多个标签取交集（同时带这几个标签才留下）
@@ -208,6 +209,14 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         orphanLabel.translatesAutoresizingMaskIntoConstraints = false
         bottom.addSubview(orphanLabel)
 
+        policyButton.title = "清理规则…"
+        policyButton.bezelStyle = .rounded
+        policyButton.controlSize = .small
+        policyButton.target = self
+        policyButton.action = #selector(menuCleanupPolicy)
+        policyButton.translatesAutoresizingMaskIntoConstraints = false
+        bottom.addSubview(policyButton)
+
         orphanButton = NSButton(title: "清理孤立备份", target: self, action: #selector(cleanOrphans))
         orphanButton.bezelStyle = .rounded
         orphanButton.controlSize = .small
@@ -253,7 +262,9 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             orphanLabel.leadingAnchor.constraint(equalTo: infoLabel.trailingAnchor, constant: 14),
             orphanLabel.centerYAnchor.constraint(equalTo: bottom.centerYAnchor),
             orphanButton.trailingAnchor.constraint(equalTo: bottom.trailingAnchor),
-            orphanButton.centerYAnchor.constraint(equalTo: bottom.centerYAnchor)
+            orphanButton.centerYAnchor.constraint(equalTo: bottom.centerYAnchor),
+            policyButton.trailingAnchor.constraint(equalTo: orphanButton.leadingAnchor, constant: -8),
+            policyButton.centerYAnchor.constraint(equalTo: bottom.centerYAnchor)
         ])
 
         canvas.widthAnchor.constraint(equalTo: scroll.contentView.widthAnchor).isActive = true
@@ -1207,6 +1218,67 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     }
 
     /// 管理标签：看每个标签几条，能改名（重名就是合并）
+    /// 清理规则：三道闸 + 带标签保护，改完先算一份计划给人看，确认才真删
+    @objc func menuCleanupPolicy() {
+        let a = NSAlert()
+        a.messageText = "历史清理规则"
+        a.informativeText = "超出就先删最旧的。预览会告诉你这一轮会删几张、占多少。"
+        a.addButton(withTitle: "预览并清理")
+        a.addButton(withTitle: "只保存规则")
+        a.addButton(withTitle: "取消")
+
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: 118))
+        func row(_ y: CGFloat, _ title: String, _ value: String) -> NSTextField {
+            let label = NSTextField(labelWithString: title)
+            label.frame = NSRect(x: 0, y: y + 2, width: 150, height: 18)
+            label.font = NSFont.systemFont(ofSize: 12)
+            box.addSubview(label)
+            let f = NSTextField(frame: NSRect(x: 156, y: y, width: 90, height: 22))
+            f.stringValue = value
+            box.addSubview(f)
+            return f
+        }
+        let countField = row(90, "最多保留（条）", "\(Settings.historyMaxCount)")
+        let mbField = row(62, "占用上限（MB，0=不限）", "\(Settings.historyMaxMB)")
+        let daysField = row(34, "只留最近（天，0=不限）", "\(Settings.historyKeepDays)")
+        let protect = NSButton(checkboxWithTitle: "不自动删带标签的条目", target: nil, action: nil)
+        protect.frame = NSRect(x: 0, y: 6, width: 330, height: 18)
+        protect.state = Settings.historyProtectTagged ? .on : .off
+        box.addSubview(protect)
+        a.accessoryView = box
+
+        let resp = a.runModal()
+        guard resp != .alertThirdButtonReturn else { return }
+        Settings.historyMaxCount = Int(countField.stringValue) ?? 100
+        Settings.historyMaxMB = Int(mbField.stringValue) ?? 300
+        Settings.historyKeepDays = Int(daysField.stringValue) ?? 0
+        Settings.historyProtectTagged = protect.state == .on
+        Log.write("动作：清理规则 条数=\(Settings.historyMaxCount) 上限=\(Settings.historyMaxMB)MB 天数=\(Settings.historyKeepDays) 保护标签=\(Settings.historyProtectTagged)")
+
+        guard resp == .alertFirstButtonReturn else {
+            Toast.show("规则已保存，对之后的截屏生效")
+            reload()
+            return
+        }
+        let plan = History.prunePlan()
+        if plan.urls.isEmpty {
+            Toast.show("按这套规则，暂时没有要删的")
+            reload()
+            return
+        }
+        let mb = Double(plan.bytes) / 1024 / 1024
+        let confirm = NSAlert()
+        confirm.messageText = "这一轮会删 \(plan.urls.count) 张"
+        confirm.informativeText = String(format: "共 %.1f MB，删掉后不可恢复（原图备份一起清）。要现在执行吗？", mb)
+        confirm.addButton(withTitle: "删除")
+        confirm.addButton(withTitle: "算了")
+        guard confirm.runModal() == .alertFirstButtonReturn else { return }
+        let n = History.prune()
+        Toast.show("删了 \(n) 张")
+        reload()
+        onChanged?()
+    }
+
     @objc func menuManageTags() {
         let counts = PinRecords.tagCounts()
         guard !counts.isEmpty else {

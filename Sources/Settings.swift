@@ -76,6 +76,33 @@ enum Settings {
 
     /// 历史面板上次的搜索词（空 = 不过滤）
     /// 面板排序：0 时间新→旧 / 1 时间旧→新 / 2 大小大→小 / 3 大小小→大 / 4 名称
+    /// 历史裁剪规则：条数上限（默认 100）
+    static var historyMaxCount: Int {
+        get { max(1, UserDefaults.standard.object(forKey: "historyMaxCount") as? Int ?? 100) }
+        set { UserDefaults.standard.set(max(1, newValue), forKey: "historyMaxCount") }
+    }
+
+    /// 历史占用上限（MB，默认 300；0 = 不限）
+    static var historyMaxMB: Int {
+        get { max(0, UserDefaults.standard.object(forKey: "historyMaxMB") as? Int ?? 300) }
+        set { UserDefaults.standard.set(max(0, newValue), forKey: "historyMaxMB") }
+    }
+
+    /// 只保留最近 N 天（0 = 不限）
+    static var historyKeepDays: Int {
+        get { max(0, UserDefaults.standard.object(forKey: "historyKeepDays") as? Int ?? 0) }
+        set { UserDefaults.standard.set(max(0, newValue), forKey: "historyKeepDays") }
+    }
+
+    /// 带标签的条目不参与自动裁剪（默认开：挑出来的东西不该被顺手删掉）
+    static var historyProtectTagged: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: "historyProtectTagged") == nil { return true }
+            return UserDefaults.standard.bool(forKey: "historyProtectTagged")
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "historyProtectTagged") }
+    }
+
     /// 多标签筛选（取交集），关面板再开还在
     static var historyTags: [String] {
         get { UserDefaults.standard.stringArray(forKey: "historyTags") ?? [] }

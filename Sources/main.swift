@@ -1597,6 +1597,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-histprune") {
+            // 1.11.37 自检：清理规则（条数 / 天数 / 保护标签）、计划与实际删除一致
+            func sw6(_ c: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 60, height: 44))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: 60, height: 44).fill(); im.unlockFocus()
+                return im
+            }
+            let oldCount = Settings.historyMaxCount
+            let oldMB = Settings.historyMaxMB
+            let oldDays = Settings.historyKeepDays
+            let oldProtect = Settings.historyProtectTagged
+            Settings.historyMaxCount = 1000
+            Settings.historyMaxMB = 0
+            Settings.historyKeepDays = 0
+
+            var made: [URL] = []
+            for i in 0..<5 {
+                guard let u = History.add(sw6(i % 2 == 0 ? .systemRed : .systemGray)) else {
+                    print("写入失败"); NSApp.terminate(nil); return
+                }
+                made.append(u); usleep(30000)
+            }
+            // 给「历史里最旧的两张」打标签（不一定就是刚建的那几张），验证条数闸会跳过它们
+            let oldestTwo = Array(History.files().suffix(2))
+            for u in oldestTwo { PinRecords.setTags(u.lastPathComponent, ["保护我"]) }
+
+            Settings.historyProtectTagged = true
+            let base = History.count()
+            Settings.historyMaxCount = base - 2          // 想砍掉 2 张
+            let plan = History.prunePlan()
+            print("带保护：计划删 \(plan.urls.count) 张（应为 2）· 被删的里有标签吗：\(plan.urls.contains { !PinRecords.tags($0.lastPathComponent).isEmpty })（应为 false）")
+            let taggedAlive = oldestTwo.allSatisfy { FileManager.default.fileExists(atPath: $0.path) }
+            print("打了标签的两张都还在：\(taggedAlive)（应为 true）")
+            let n = History.prune()
+            print("实际删了 \(n) 张（应与计划一致 = \(plan.urls.count)）· 现在 \(History.count()) 条")
+
+            // 关掉保护：同样上限，这回该轮到最旧的（带标签的）被删
+            Settings.historyProtectTagged = false
+            Settings.historyMaxCount = History.count() - 1
+            let plan2 = History.prunePlan()
+            print("关保护：计划删 \(plan2.urls.count) 张 · 会删到带标签的吗：\(plan2.urls.contains { !PinRecords.tags($0.lastPathComponent).isEmpty })（应为 true，最旧的正是带标签那张）")
+            History.prune()
+
+            // 天数闸：把一张的修改时间改到 40 天前，规则设成 30 天
+            Settings.historyMaxCount = 1000
+            Settings.historyKeepDays = 30
+            if let victim = made.last {
+                try? FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-40 * 86400)],
+                                                       ofItemAtPath: victim.path)
+            }
+            let plan3 = History.prunePlan()
+            print("天数闸：计划删 \(plan3.urls.count) 张（应为 1）")
+
+            Settings.historyMaxCount = oldCount
+            Settings.historyMaxMB = oldMB
+            Settings.historyKeepDays = oldDays
+            Settings.historyProtectTagged = oldProtect
+            for f in made + oldestTwo {
+                History.delete(f.lastPathComponent)
+            }
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-histexport") {
             // 1.11.36 自检：导出带标签清单、文件名加标签前缀
             func sw5(_ c: NSColor) -> NSImage {

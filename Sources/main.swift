@@ -1597,6 +1597,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-histtags4") {
+            // 1.11.35 自检：多标签取交集、chips 重建、「回到全部」清筛选、筛选条件记忆
+            func sw4(_ c: NSColor) -> NSImage {
+                let im = NSImage(size: NSSize(width: 80, height: 60))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: 80, height: 60).fill(); im.unlockFocus()
+                return im
+            }
+            var fs4: [URL] = []
+            for c in [NSColor.systemTeal, .systemIndigo, .systemBrown] {
+                guard let u = History.add(sw4(c)) else { print("写入失败"); NSApp.terminate(nil); return }
+                fs4.append(u); usleep(30000)
+            }
+            PinRecords.setTags(fs4[0].lastPathComponent, ["TF-A", "TF-B"])
+            PinRecords.setTags(fs4[1].lastPathComponent, ["TF-A"])
+            PinRecords.setTags(fs4[2].lastPathComponent, ["TF-B"])
+
+            Settings.historyFilter = 0
+            Settings.historySearch = ""
+            Settings.historySort = 0
+            Settings.historyTags = []
+            let p4 = HistoryPanelController()
+            p4.apply(filter: .all)
+            p4.apply(search: "")
+            let total = p4.visibleFiles().count
+            p4.apply(tag: "TF-A")
+            print("只筛 TF-A：\(p4.visibleFiles().count) 条（应为 2，全部 \(total) 条）")
+            p4.setTagsForTesting(["TF-A", "TF-B"])
+            print("TF-A ∩ TF-B：\(p4.visibleFiles().count) 条（应为 1）")
+            print("chips 记录：\(p4.currentTags)（应为 [TF-A, TF-B]，取交集）")
+            print("写进偏好：\(Settings.historyTags)（应为 [TF-A, TF-B]）")
+            p4.setTagsForTesting(["TF-B"])
+            print("只要 TF-B：\(p4.visibleFiles().count) 条（应为 2）")
+            p4.apply(tag: nil)
+            print("清空后：\(p4.visibleFiles().count) 条（应 = \(total)）")
+
+            for f in fs4 {
+                try? FileManager.default.removeItem(at: f)
+                try? FileManager.default.removeItem(at: History.originalsDirectory.appendingPathComponent(f.lastPathComponent))
+                PinRecords.remove(f.lastPathComponent)
+            }
+            Settings.historyTags = []
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-histtag3") {
             // 1.11.34 自检：标签计数、改名合并（含错字合并）、摘标签
             func sw(_ c: NSColor) -> NSImage {

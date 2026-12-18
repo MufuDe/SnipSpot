@@ -1597,6 +1597,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-histsort") {
+            // 1.11.31 自检：五种排序真的按预期排、偏好写进 Settings
+            func swatch(_ c: NSColor, _ w: Int, _ h: Int) -> NSImage {
+                let im = NSImage(size: NSSize(width: w, height: h))
+                im.lockFocus(); c.setFill()
+                NSRect(x: 0, y: 0, width: w, height: h).fill(); im.unlockFocus()
+                return im
+            }
+            var keys: [String] = []
+            // 尺寸差很多，大小排序一眼能看出顺序
+            for (c, w, h) in [(NSColor.systemTeal, 40, 30), (NSColor.systemRed, 900, 700), (NSColor.systemBlue, 300, 200)] {
+                guard let u = History.add(swatch(c, w, h)) else { print("历史写入失败"); NSApp.terminate(nil); return }
+                keys.append(u.lastPathComponent)
+                usleep(30000)
+            }
+            Settings.historyFilter = 0
+            Settings.historySearch = ""
+            Settings.historySort = 0
+            let p = HistoryPanelController()
+            p.apply(filter: .all)
+            p.apply(search: "")
+            let total = p.visibleFiles().count
+            let tail = Array(p.visibleFiles().suffix(3))
+            func sizes(_ urls: [URL]) -> [Int64] {
+                urls.map { Int64((try? $0.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0) }
+            }
+            func times(_ urls: [URL]) -> [Date] {
+                urls.map { (try? $0.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast }
+            }
+
+            p.apply(sort: 2)
+            let big = sizes(Array(p.visibleFiles().prefix(3)))
+            print("大小 大→小：前三条字节 \(big)（应递减）· 顺序正确=\(big[0] >= big[1] && big[1] >= big[2])")
+            p.apply(sort: 3)
+            let small = sizes(Array(p.visibleFiles().prefix(3)))
+            print("大小 小→大：前三条字节 \(small)（应递增）· 顺序正确=\(small[0] <= small[1] && small[1] <= small[2])")
+            p.apply(sort: 1)
+            let oldT = times(Array(p.visibleFiles().prefix(3)))
+            print("时间 旧→新：前三条时间递增=\(oldT[0] <= oldT[1] && oldT[1] <= oldT[2])")
+            p.apply(sort: 0)
+            let newT = times(Array(p.visibleFiles().prefix(3)))
+            print("时间 新→旧：前三条时间递减=\(newT[0] >= newT[1] && newT[1] >= newT[2])")
+            p.apply(sort: 4)
+            let names = Array(p.visibleFiles().prefix(3)).map { $0.lastPathComponent }
+            print("名称：前三条 \(names) · 升序=\(names == names.sorted { $0.localizedStandardCompare($1) == .orderedAscending })")
+            print("偏好写进 Settings：\(Settings.historySort)（应为 4）")
+            // 新面板沿用排序
+            let p2 = HistoryPanelController()
+            p2.apply(filter: .all)
+            print("新面板沿用排序：\(p2.currentSort)（应为 4），条数 \(p2.visibleFiles().count)（应 = \(total)）")
+            Settings.historySort = 0
+            for k in keys {
+                try? FileManager.default.removeItem(at: History.directory.appendingPathComponent(k))
+                PinRecords.remove(k)
+            }
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
         if CommandLine.arguments.contains("--test-histpack") {
             // 1.11.30 自检：重新压缩成 JPEG 能变小、历史列表认 jpg、原图备份跟着改名
             // 用真正的随机噪声（PNG 压不动、JPEG 能吃掉），模拟「长截图里一屏照片」的处境
@@ -2372,6 +2432,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menuRefs["switchgroup"] = groupItem
         case "clearhistory":
             addItem(menu, historyMenuTitle(), "clearhistory", #selector(clearHistory))
+            addItem(menu, "按大小排，看看谁最占地方", "historybysize", #selector(openHistoryBySize))
         case "recent":
             let recentItem = NSMenuItem(title: "最近捕获", action: nil, keyEquivalent: "")
             recentItem.submenu = recentMenu
@@ -2668,6 +2729,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let n = History.count()
         guard n > 0 else { return "清空截屏历史（暂无记录）" }
         return "清空截屏历史（\(n) 张 · \(History.sizeText())）"
+    }
+
+    /// 从托盘直接按「大小 大→小」打开面板：想清空间时少两步
+    @objc private func openHistoryBySize() {
+        openHistoryPanel()
+        historyPanel?.apply(sort: 2)
+        Log.write("动作：面板按大小排序")
     }
 
     @objc private func openHistoryPanel() {

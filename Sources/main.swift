@@ -70,6 +70,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     /// 截屏历史面板（第一次打开时创建，之后复用）
     private var historyPanel: HistoryPanelController?
     private var delayMenu = NSMenu()
+    private var autoPruneTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // 托盘常驻：关掉最后一个窗口（比如贴图窗口）时不要被系统"自动终止"掉进程
@@ -81,7 +82,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             button.toolTip = "SnipSpot for macOS（F1 截屏 · F3 贴图）"
         }
         AppDelegate.strong = self
-        History.prune()
+        AutoPrune.tick()   // 启动时按规则清一次（间隔没到就跳过）
         buildMenu()
         // 贴图增删 / 换组 / 移组后，菜单里的各组张数要跟着变
         NotificationCenter.default.addObserver(forName: .pinGroupsChanged, object: nil, queue: .main) { [weak self] _ in
@@ -95,6 +96,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         Log.write("启动；快捷键通道=\(HotKeyCenter.shared.mode)；辅助功能=\(HotKeyCenter.accessibilityTrusted)；屏幕录制=\(ScreenCapturer.hasPermission())")
         if !HotKeyCenter.accessibilityTrusted {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { HotKeyCenter.promptAccessibility() }
+        }
+
+        if !CommandLine.arguments.contains(where: { $0.hasPrefix("--test") || $0 == "--demo-edit" }) {
+            // 每 10 分钟醒一次，到点（默认 6 小时）才真跑，避免长时间开着不清理
+            autoPruneTimer = Timer.scheduledTimer(withTimeInterval: 600, repeats: true) { _ in
+                AutoPrune.tick()
+            }
         }
 
         if let i = CommandLine.arguments.firstIndex(of: "--quit-after"),
@@ -1597,6 +1605,39 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-autoprune") {
+            // 1.11.38 自检：自动清理的「到点才跑」判定 + 上次清理记录
+            let oldAuto = Settings.historyAutoPrune
+            let oldHours = Settings.historyPruneHours
+            let oldAt = Settings.historyLastPruneAt
+            let oldN = Settings.historyLastPruneCount
+
+            Settings.historyAutoPrune = true
+            Settings.historyPruneHours = 6
+            Settings.historyLastPruneAt = 0
+            print("从没跑过 → 该跑吗：\(AutoPrune.due())（应为 true）")
+            let n = AutoPrune.run()
+            print("跑了一次：删 \(n) 张 · 记录=\(AutoPrune.summary)")
+            print("刚跑完 → 该跑吗：\(AutoPrune.due())（应为 false，没到 6 小时）")
+            Settings.historyLastPruneAt = Date().timeIntervalSince1970 - 7 * 3600
+            print("把上次时间调到 7 小时前 → 该跑吗：\(AutoPrune.due())（应为 true）")
+            Settings.historyAutoPrune = false
+            print("关掉自动 → 该跑吗：\(AutoPrune.due())（应为 false）")
+            Settings.historyAutoPrune = true
+            Settings.historyPruneHours = 0
+            print("间隔设 0 → 该跑吗：\(AutoPrune.due())（应为 false）")
+            print("记录仍然保留：\(AutoPrune.summary)")
+
+            Settings.historyAutoPrune = oldAuto
+            Settings.historyPruneHours = oldHours
+            Settings.historyLastPruneAt = oldAt
+            Settings.historyLastPruneCount = oldN
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-histprune") {
             // 1.11.37 自检：清理规则（条数 / 天数 / 保护标签）、计划与实际删除一致
             func sw6(_ c: NSColor) -> NSImage {
@@ -2748,6 +2789,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case "clearhistory":
             addItem(menu, historyMenuTitle(), "clearhistory", #selector(clearHistory))
             addItem(menu, "按大小排，看看谁最占地方", "historybysize", #selector(openHistoryBySize))
+            addItem(menu, "现在清理一次…", "prunnow", #selector(pruneNow))
+            let pruneInfo = NSMenuItem(title: AutoPrune.summary, action: nil, keyEquivalent: "")
+            pruneInfo.isEnabled = false
+            menu.addItem(pruneInfo)
         case "recent":
             let recentItem = NSMenuItem(title: "最近捕获", action: nil, keyEquivalent: "")
             recentItem.submenu = recentMenu
@@ -3242,6 +3287,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             ? "文件都在 ~/Library/Application Support/SnipSpot/history，已全部删除。"
             : "每次出图都会在这里留一份 PNG，最多 50 张。"
         a.runModal()
+    }
+
+    /// 手动跑一次清理（先给预览，确认才删）
+    @objc private func pruneNow() {
+        let plan = History.prunePlan()
+        guard !plan.urls.isEmpty else {
+            let a = NSAlert()
+            a.messageText = "现在没有需要清理的"
+            a.informativeText = AutoPrune.summary + "\n规则可以在「截屏历史」面板底栏的「清理规则…」里改。"
+            a.addButton(withTitle: "好")
+            a.runModal()
+            return
+        }
+        let mb = Double(plan.bytes) / 1024 / 1024
+        let a = NSAlert()
+        a.messageText = "这一轮会删 \(plan.urls.count) 张"
+        a.informativeText = String(format: "共 %.1f MB。带标签的已按规则跳过。删掉不可恢复，要执行吗？", mb)
+        a.addButton(withTitle: "删除")
+        a.addButton(withTitle: "算了")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let n = AutoPrune.run()
+        refreshMenu()
+        let done = NSAlert()
+        done.messageText = "删了 \(n) 张 · " + String(format: "%.1f MB", mb)
+        done.addButton(withTitle: "好")
+        done.runModal()
     }
 
     /// 把系统开关"将 F1、F2 等键用作标准功能键"打开，之后 F1/F3 不再发亮度、调度中心，

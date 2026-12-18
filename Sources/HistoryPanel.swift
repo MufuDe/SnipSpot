@@ -1227,7 +1227,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         a.addButton(withTitle: "只保存规则")
         a.addButton(withTitle: "取消")
 
-        let box = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: 118))
+        let box = NSView(frame: NSRect(x: 0, y: 0, width: 330, height: 186))
         func row(_ y: CGFloat, _ title: String, _ value: String) -> NSTextField {
             let label = NSTextField(labelWithString: title)
             label.frame = NSRect(x: 0, y: y + 2, width: 150, height: 18)
@@ -1238,13 +1238,31 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             box.addSubview(f)
             return f
         }
-        let countField = row(90, "最多保留（条）", "\(Settings.historyMaxCount)")
-        let mbField = row(62, "占用上限（MB，0=不限）", "\(Settings.historyMaxMB)")
-        let daysField = row(34, "只留最近（天，0=不限）", "\(Settings.historyKeepDays)")
+        let countField = row(158, "最多保留（条）", "\(Settings.historyMaxCount)")
+        let mbField = row(130, "占用上限（MB，0=不限）", "\(Settings.historyMaxMB)")
+        let daysField = row(102, "只留最近（天，0=不限）", "\(Settings.historyKeepDays)")
         let protect = NSButton(checkboxWithTitle: "不自动删带标签的条目", target: nil, action: nil)
-        protect.frame = NSRect(x: 0, y: 6, width: 330, height: 18)
+        protect.frame = NSRect(x: 0, y: 74, width: 330, height: 18)
         protect.state = Settings.historyProtectTagged ? .on : .off
         box.addSubview(protect)
+
+        let auto = NSButton(checkboxWithTitle: "每隔", target: nil, action: nil)
+        auto.frame = NSRect(x: 0, y: 44, width: 56, height: 18)
+        auto.state = Settings.historyAutoPrune ? .on : .off
+        box.addSubview(auto)
+        let hours = NSTextField(frame: NSRect(x: 58, y: 41, width: 48, height: 22))
+        hours.stringValue = "\(Settings.historyPruneHours)"
+        box.addSubview(hours)
+        let hoursTail = NSTextField(labelWithString: "小时自动按上面的规则清一次（0 = 不跑）")
+        hoursTail.frame = NSRect(x: 112, y: 43, width: 220, height: 18)
+        hoursTail.font = NSFont.systemFont(ofSize: 12)
+        box.addSubview(hoursTail)
+
+        let last = NSTextField(labelWithString: AutoPrune.summary)
+        last.frame = NSRect(x: 0, y: 14, width: 330, height: 18)
+        last.font = NSFont.systemFont(ofSize: 11)
+        last.textColor = .secondaryLabelColor
+        box.addSubview(last)
         a.accessoryView = box
 
         let resp = a.runModal()
@@ -1253,7 +1271,9 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         Settings.historyMaxMB = Int(mbField.stringValue) ?? 300
         Settings.historyKeepDays = Int(daysField.stringValue) ?? 0
         Settings.historyProtectTagged = protect.state == .on
-        Log.write("动作：清理规则 条数=\(Settings.historyMaxCount) 上限=\(Settings.historyMaxMB)MB 天数=\(Settings.historyKeepDays) 保护标签=\(Settings.historyProtectTagged)")
+        Settings.historyAutoPrune = auto.state == .on
+        Settings.historyPruneHours = max(0, Int(hours.stringValue) ?? 6)
+        Log.write("动作：清理规则 条数=\(Settings.historyMaxCount) 上限=\(Settings.historyMaxMB)MB 天数=\(Settings.historyKeepDays) 保护标签=\(Settings.historyProtectTagged) 自动=\(Settings.historyAutoPrune)/\(Settings.historyPruneHours)h")
 
         guard resp == .alertFirstButtonReturn else {
             Toast.show("规则已保存，对之后的截屏生效")

@@ -103,6 +103,36 @@ enum Settings {
         set { UserDefaults.standard.set(newValue, forKey: "historyProtectTagged") }
     }
 
+    /// 是否按上面的规则定时自动清理（默认开）
+    static var historyAutoPrune: Bool {
+        get {
+            if UserDefaults.standard.object(forKey: "historyAutoPrune") == nil { return true }
+            return UserDefaults.standard.bool(forKey: "historyAutoPrune")
+        }
+        set { UserDefaults.standard.set(newValue, forKey: "historyAutoPrune") }
+    }
+
+    /// 自动清理间隔（小时，0 = 不跑；默认 6）
+    static var historyPruneHours: Int {
+        get {
+            if UserDefaults.standard.object(forKey: "historyPruneHours") == nil { return 6 }
+            return max(0, UserDefaults.standard.integer(forKey: "historyPruneHours"))
+        }
+        set { UserDefaults.standard.set(max(0, newValue), forKey: "historyPruneHours") }
+    }
+
+    /// 上次自动清理的时间（1970 秒；0 = 从没跑过）
+    static var historyLastPruneAt: Double {
+        get { UserDefaults.standard.double(forKey: "historyLastPruneAt") }
+        set { UserDefaults.standard.set(newValue, forKey: "historyLastPruneAt") }
+    }
+
+    /// 上次自动清理删了几张
+    static var historyLastPruneCount: Int {
+        get { UserDefaults.standard.integer(forKey: "historyLastPruneCount") }
+        set { UserDefaults.standard.set(newValue, forKey: "historyLastPruneCount") }
+    }
+
     /// 多标签筛选（取交集），关面板再开还在
     static var historyTags: [String] {
         get { UserDefaults.standard.stringArray(forKey: "historyTags") ?? [] }

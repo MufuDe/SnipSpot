@@ -1705,6 +1705,104 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-daypdf") {
+            // 1.11.42 自检：按天导出 PDF（一天一个、每页一张图）与整天打包 zip
+            func block2(_ c: NSColor, _ w: Int, _ h: Int) -> NSImage {
+                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                           bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                           isPlanar: false, colorSpaceName: .deviceRGB,
+                                           bytesPerRow: 0, bitsPerPixel: 0)!
+                rep.size = NSSize(width: w, height: h)
+                let g = NSGraphicsContext(bitmapImageRep: rep)!
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = g
+                c.setFill()
+                NSRect(x: 0, y: 0, width: w, height: h).fill()
+                NSGraphicsContext.restoreGraphicsState()
+                let im = NSImage(size: NSSize(width: w, height: h))
+                im.addRepresentation(rep)
+                return im
+            }
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("snipspot-dayexport", isDirectory: true)
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+            func make(_ name: String, _ c: NSColor, _ w: Int, _ h: Int, daysAgo: Int) -> URL? {
+                let im = block2(c, w, h)
+                guard let t = im.tiffRepresentation, let rep = NSBitmapImageRep(data: t),
+                      let png = rep.representation(using: .png, properties: [:]) else { return nil }
+                let u = dir.appendingPathComponent(name)
+                try? png.write(to: u)
+                let d = Calendar.current.date(byAdding: .day, value: -daysAgo, to: Date())!
+                try? FileManager.default.setAttributes([.modificationDate: d], ofItemAtPath: u.path)
+                return u
+            }
+            var files: [URL] = []
+            for i in 0..<3 {
+                if let u = make("today-\(i).png", .systemRed, 800 + i * 40, 500, daysAgo: 0) { files.append(u) }
+            }
+            if let u = make("yesterday.png", .systemGreen, 1200, 900, daysAgo: 1) { files.append(u) }
+
+            let days = DayExport.days(of: files)
+            print("分组：\(days.count) 天（应为 2）· " + days.map { "\($0.key) \($0.files.count) 张" }.joined(separator: " / "))
+
+            guard let d0 = days.first else { print("分组失败"); NSApp.terminate(nil); return }
+            let pdfURL = dir.appendingPathComponent("out.pdf")
+            let pages = DayExport.writePDF(d0, to: pdfURL)
+            var pdfPages = -1
+            if let doc = CGPDFDocument(pdfURL as CFURL) { pdfPages = doc.numberOfPages }
+            var w0 = 0.0, h0 = 0.0
+            if let doc = CGPDFDocument(pdfURL as CFURL), let pg = doc.page(at: 1) {
+                let r = pg.getBoxRect(.mediaBox)
+                w0 = Double(r.width); h0 = Double(r.height)
+            }
+            let size = (try? FileManager.default.attributesOfItem(atPath: pdfURL.path)[.size] as? Int) ?? 0
+            print("PDF：写入 \(pages) 页 · 文件里 \(pdfPages) 页（都应为 \(d0.files.count)）· 页面 \(Int(w0))×\(Int(h0))（应为 A4 595×842）· \(size ?? 0) 字节")
+
+            // 把第 1 页画回位图，看看图到底有没有画上去（第 1 张是纯红）
+            if let doc = CGPDFDocument(pdfURL as CFURL), let pg = doc.page(at: 1) {
+                let cw = 595, ch = 842
+                let rp = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: cw, pixelsHigh: ch,
+                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                          isPlanar: false, colorSpaceName: .deviceRGB,
+                                          bytesPerRow: 0, bitsPerPixel: 0)!
+                rp.size = NSSize(width: cw, height: ch)
+                let gc = NSGraphicsContext(bitmapImageRep: rp)!
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = gc
+                let c = gc.cgContext
+                c.setFillColor(CGColor(gray: 0.5, alpha: 1))
+                c.fill(CGRect(x: 0, y: 0, width: cw, height: ch))
+                c.saveGState()
+                c.scaleBy(x: 1, y: 1)
+                c.drawPDFPage(pg)
+                c.restoreGState()
+                NSGraphicsContext.restoreGraphicsState()
+                func px(_ x: Int, _ y: Int) -> String {
+                    guard let col = rp.colorAt(x: x, y: y) else { return "?" }
+                    return "\(Int(col.redComponent * 255)),\(Int(col.greenComponent * 255)),\(Int(col.blueComponent * 255))"
+                }
+                print("第 1 页正中 \(px(297, 440))（应接近红 255,59,48）· 左上角纸边 \(px(8, 8))（应为白 255,255,255）")
+            }
+
+            let zipURL = dir.appendingPathComponent("out.zip")
+            let packed = DayExport.writeZip(d0, to: zipURL)
+            let unz = dir.appendingPathComponent("unz", isDirectory: true)
+            try? FileManager.default.createDirectory(at: unz, withIntermediateDirectories: true)
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+            p.arguments = ["-x", "-k", zipURL.path, unz.path]
+            try? p.run(); p.waitUntilExit()
+            let inside = ((try? FileManager.default.contentsOfDirectory(atPath: unz.path)) ?? []).sorted()
+            print("ZIP：打包 \(packed) 张 · 解开后 \(inside.count) 个文件（都应为 \(d0.files.count)）· 名字 \(inside.prefix(3).joined(separator: ","))")
+
+            try? FileManager.default.removeItem(at: dir)
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-ocrpick") {
             // 1.11.41 自检：OCR 模式下「点一下自动识别出来的矩形」也要进识别
             let w = 400, h = 200

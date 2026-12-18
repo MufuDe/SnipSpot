@@ -1027,6 +1027,17 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
                 stitch.target = self
                 menu.addItem(stitch)
             }
+            let dayCount = DayExport.days(of: selectedFiles()).count
+            let pdfItem = NSMenuItem(title: dayCount > 1 ? "按天导出 PDF（\(dayCount) 天）…"
+                                                        : "把这一天导出成 PDF…",
+                                     action: #selector(menuDayPDF), keyEquivalent: "")
+            pdfItem.target = self
+            menu.addItem(pdfItem)
+            let zipItem = NSMenuItem(title: dayCount > 1 ? "按天打包 zip（\(dayCount) 天）…"
+                                                        : "把这一整天打包成 zip…",
+                                     action: #selector(menuDayZip), keyEquivalent: "")
+            zipItem.target = self
+            menu.addItem(zipItem)
             menu.addItem(.separator())
         }
         if multi {
@@ -1197,6 +1208,60 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         Toast.show(keys.isEmpty ? "没拼出来" : (pages.count > 1
             ? "拼成 \(pages.count) 张长图，已进历史"
             : "拼成 1 张长图，已进历史"))
+    }
+
+    // MARK: - 按天归档
+
+    @objc private func menuDayPDF() {
+        let days = DayExport.days(of: selectedFiles())
+        guard let first = days.first else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "存到这里"
+        panel.message = days.count > 1
+            ? "这 \(days.count) 天各出一个 PDF，一天一个文件、每页一张图"
+            : "\(first.title) 的 \(first.files.count) 张做成一个 PDF，每页一张图"
+        SaveDir.apply(to: panel,
+                      fallback: FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first)
+        guard panel.runModal() == .OK, let dir = panel.url else { return }
+        SaveDir.note(dir)
+
+        var made = 0, pages = 0
+        for d in days {
+            let dst = uniqueURL(in: dir, name: DayExport.pdfName(for: d.key))
+            let p = DayExport.writePDF(d, to: dst)
+            if p > 0 { made += 1; pages += p } else { try? FileManager.default.removeItem(at: dst) }
+        }
+        Log.write("动作：按天导出 PDF \(made) 个 · \(pages) 页 → \(dir.path)")
+        Toast.show(made > 0 ? "出了 \(made) 个 PDF，共 \(pages) 页" : "没生出来，看看这几张还能不能读")
+    }
+
+    @objc private func menuDayZip() {
+        let days = DayExport.days(of: selectedFiles())
+        guard let first = days.first else { return }
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.canCreateDirectories = true
+        panel.prompt = "存到这里"
+        panel.message = days.count > 1
+            ? "这 \(days.count) 天各打一个 zip"
+            : "把 \(first.title) 的 \(first.files.count) 张打成一个 zip"
+        SaveDir.apply(to: panel,
+                      fallback: FileManager.default.urls(for: .picturesDirectory, in: .userDomainMask).first)
+        guard panel.runModal() == .OK, let dir = panel.url else { return }
+        SaveDir.note(dir)
+
+        var made = 0, count = 0
+        for d in days {
+            let dst = uniqueURL(in: dir, name: DayExport.zipName(for: d.key))
+            let n = DayExport.writeZip(d, to: dst)
+            if n > 0 { made += 1; count += n } else { try? FileManager.default.removeItem(at: dst) }
+        }
+        Log.write("动作：按天打包 zip \(made) 个 · \(count) 张 → \(dir.path)")
+        Toast.show(made > 0 ? "打了 \(made) 个 zip，共 \(count) 张" : "打包失败，检查一下磁盘权限")
     }
 
     private func selectedFiles() -> [URL] {

@@ -96,4 +96,10 @@ enum TagPalette {
 
     /// 自检用：把某个标签当前用的色报出来
     static func describe(_ tag: String) -> String { "\(tag)=\(key(for: tag))" }
+
+    /// 色块底色的不透明度：浅色背景 16% 刚好，深色背景上会糊成一团，抬到 26%
+    static var chipFillAlpha: CGFloat {
+        let dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return dark ? 0.26 : 0.16
+    }
 }

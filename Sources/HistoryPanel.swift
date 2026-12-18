@@ -2174,7 +2174,7 @@ final class HistoryRowView: NSView, NSDraggingSource {
                 let w = (text as NSString).size(withAttributes: attrs).width + 12
                 let chip = NSRect(x: x - w, y: 34, width: w, height: 16)
                 if chip.minX < box.maxX + 60 { break }
-                tint.withAlphaComponent(0.16).setFill()
+                tint.withAlphaComponent(TagPalette.chipFillAlpha).setFill()
                 NSBezierPath(roundedRect: chip, xRadius: 8, yRadius: 8).fill()
                 (text as NSString).draw(at: NSPoint(x: chip.minX + 6, y: chip.minY + 3), withAttributes: attrs)
                 x = chip.minX - 5

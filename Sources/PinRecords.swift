@@ -76,6 +76,34 @@ enum PinRecords {
         Array(Set(all().values.compactMap { $0.tags }.flatMap { $0 })).sorted()
     }
 
+    /// 每个标签用了多少次（管理面板按次数排）
+    static func tagCounts() -> [(tag: String, count: Int)] {
+        var map: [String: Int] = [:]
+        for rec in all().values {
+            for t in Set(rec.tags ?? []) { map[t, default: 0] += 1 }
+        }
+        return map.map { (tag: $0.key, count: $0.value) }
+                  .sorted { $0.count != $1.count ? $0.count > $1.count : $0.tag < $1.tag }
+    }
+
+    /// 全局改一个标签名；目标已存在就合并（去重）。返回被改动的记录数
+    @discardableResult
+    static func renameTag(_ from: String, to target: String) -> Int {
+        let new = target.trimmingCharacters(in: .whitespaces)
+        guard !new.isEmpty, new != from else { return 0 }
+        var map = all()
+        var n = 0
+        for (k, var rec) in map {
+            guard var t = rec.tags, t.contains(from) else { continue }
+            t = Array(Set(t.map { $0 == from ? new : $0 })).sorted()
+            rec.tags = t
+            map[k] = rec
+            n += 1
+        }
+        if n > 0 { flush(map) }
+        return n
+    }
+
     /// 改名后把现场记录与标签搬到新键上
     static func rename(_ oldKey: String, to newKey: String) {
         var map = all()

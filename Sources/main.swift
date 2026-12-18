@@ -1749,6 +1749,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-searchq") {
+            // 1.11.47 自检：#标签 / 1920x1080 两种写法都认，普通词不受影响
+            let parse = [("1920x1080", (1920, 1080)), ("1920×1080", (1920, 1080)),
+                         ("1920 * 1080", (1920, 1080)), ("abc", nil), ("1920x", nil)] as [(String, (Int, Int)?)]
+            for (text, want) in parse {
+                let got = HistoryPanelController.sizeQuery(text)
+                let ok = (got == nil && want == nil) || (got != nil && want != nil && got!.0 == want!.0 && got!.1 == want!.1)
+                print("尺寸解析「\(text)」→ \(got.map { "\($0.0)×\($0.1)" } ?? "nil")（应 \(want.map { "\($0.0)×\($0.1)" } ?? "nil")）· \(ok)")
+            }
+
+            // 造一张 300×200 的图，挂两个标签，按真实路径判断命中
+            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snipspot-searchq-test")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let f = dir.appendingPathComponent("SnipSpot-searchq-300x200.png")
+            let img = NSImage(size: NSSize(width: 300, height: 200))
+            img.lockFocus()
+            NSColor.systemPink.setFill()
+            NSRect(x: 0, y: 0, width: 300, height: 200).fill()
+            img.unlockFocus()
+            if let tiff = img.tiffRepresentation, let rep = NSBitmapImageRep(data: tiff),
+               let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: f)
+            }
+            PinRecords.setTags(f.lastPathComponent, ["项目A", "紧急"])
+
+            let p = HistoryPanelController()
+            // Retina 下 lockFocus 出来的是 2 倍像素，按文件里真实的宽高来测，别写死 300×200
+            let real = CaptureThumbnail.load(url: f)
+            let rw = real?.width ?? 300, rh = real?.height ?? 200
+            print("测试图真实像素：\(rw)×\(rh)")
+            var cases: [(String, Bool)] = [("#项目A", true), ("#紧急", true), ("#项目B", false),
+                                           ("\(rw)x\(rh)", true), ("\(rw)×\(rh)", true),
+                                           ("\(rw + 7)x\(rh)", false),
+                                           ("SnipSpot-searchq", true), ("zzz-nothing", false)]
+            for (q, want) in cases {
+                let got = p.debugMatch(f, query: q)
+                print("搜索「\(q)」→ \(got ? "命中" : "不命中")（应 \(want ? "命中" : "不命中")）· \(got == want)")
+            }
+            PinRecords.setTags(f.lastPathComponent, [])
+            try? FileManager.default.removeItem(at: dir)
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-panelalign") {
             // 1.11.46 自检：顶栏分段控件和列表里缩略图的左缘要对齐
             let p = HistoryPanelController()

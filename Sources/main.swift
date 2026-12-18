@@ -1597,6 +1597,68 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             NSApp.terminate(nil)
             return
         }
+        if CommandLine.arguments.contains("--test-histpack") {
+            // 1.11.30 自检：重新压缩成 JPEG 能变小、历史列表认 jpg、原图备份跟着改名
+            // 用真正的随机噪声（PNG 压不动、JPEG 能吃掉），模拟「长截图里一屏照片」的处境
+            let w = 1200, h = 800
+            let im: NSImage
+            if let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                          bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                          isPlanar: false, colorSpaceName: .deviceRGB,
+                                          bytesPerRow: w * 4, bitsPerPixel: 32),
+               let data = rep.bitmapData {
+                var seed: UInt64 = 0x9E3779B97F4A7C15
+                for i in 0..<(w * h) {
+                    seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                    let v = UInt8((seed >> 33) & 0xFF)
+                    data[i * 4 + 0] = v
+                    data[i * 4 + 1] = UInt8((Int(v) + 70) % 256)
+                    data[i * 4 + 2] = UInt8((Int(v) + 140) % 256)
+                    data[i * 4 + 3] = 255
+                }
+                let out = NSImage(size: NSSize(width: w, height: h))
+                out.addRepresentation(rep)
+                im = out
+            } else {
+                print("造图失败"); NSApp.terminate(nil); return
+            }
+            guard let url = History.add(im) else { print("历史写入失败"); NSApp.terminate(nil); return }
+            let key = url.lastPathComponent
+            let before = (try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            // 假装这条被标注过：留一份原图备份，看压缩后备份是否跟着改名
+            History.backupOriginal(key: key)
+            PinRecords.save(key, origin: NSPoint(x: 10, y: 20), shadow: true,
+                            size: NSSize(width: 200, height: 120), edited: true)
+
+            guard let r = History.recompress(url, toJPEG: true) else {
+                print("压缩失败（可能是没变小）"); NSApp.terminate(nil); return
+            }
+            let after = (try? r.url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0
+            print("压缩前 \(before) 字节 → 压缩后 \(after) 字节，省 \(r.saved)（应 > 0）")
+            print("新文件名后缀：\(r.url.pathExtension)（应为 jpg）")
+            print("旧 PNG 已删：\(!FileManager.default.fileExists(atPath: url.path))（应为 true）")
+            print("历史列表认这张：\(History.files().contains { $0.lastPathComponent == r.url.lastPathComponent })（应为 true）")
+            let backupNew = History.originalsDirectory.appendingPathComponent(r.url.lastPathComponent)
+            let backupOld = History.originalsDirectory.appendingPathComponent(key)
+            print("原图备份跟着改名：\(FileManager.default.fileExists(atPath: backupNew.path) && !FileManager.default.fileExists(atPath: backupOld.path))（应为 true）")
+            print("贴图记录跟着改名：\(PinRecords.get(r.url.lastPathComponent) != nil)（应为 true）")
+
+            // 再压一次同文件：已经很小了，JPEG 再压应该也很难更小
+            if let again = History.recompress(r.url, toJPEG: true) {
+                print("再压一次：又省了 \(again.saved) 字节（能更小就算赚）")
+            } else {
+                print("再压一次：没变小，保持原样（符合预期）")
+            }
+
+            let newKey = r.url.lastPathComponent
+            try? FileManager.default.removeItem(at: History.directory.appendingPathComponent(newKey))
+            try? FileManager.default.removeItem(at: backupNew)
+            PinRecords.remove(newKey)
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
         if CommandLine.arguments.contains("--test-histdrag") {
             // 1.11.29 自检：拖进来（PNG 直接拷 / 其它格式转 PNG）与拖出去的载荷
             func swatch(_ c: NSColor) -> NSImage {

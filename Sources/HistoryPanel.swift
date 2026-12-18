@@ -229,6 +229,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     func reload() {
         guard isWindowLoaded, window != nil else { return }
         updateSegmentLabels()
+        hidePreview()
         let keep = Set(urls.enumerated().filter { selected.contains($0.offset) }
                         .map { $0.element.path })
         for v in stack.arrangedSubviews {
@@ -303,6 +304,9 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             row.onClick = { [weak self] shift, command in
                 if command { self?.toggle(index) } else { self?.select(index, extend: shift) }
             }
+            row.onHover = { [weak self] inside in
+                self?.hoverChanged(url, inside: inside)
+            }
             row.dragURLs = { [weak self] in
                 guard let self else { return [url] }
                 return self.selected.contains(index) ? self.selectedFiles() : [url]
@@ -337,6 +341,68 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         let n = History.orphanBackups().count
         orphanLabel.stringValue = n == 0 ? "没有孤立的原图备份" : "有 \(n) 份原图备份找不到对应历史"
         orphanButton.isEnabled = n > 0
+    }
+
+    // MARK: - 悬停预览
+
+    private var previewPanel: NSPanel?
+    private var previewWork: DispatchWorkItem?
+
+    /// 悬停 0.8 秒弹原尺寸预览（最大不超过屏幕 70%），移开就收
+    private func hoverChanged(_ url: URL, inside: Bool) {
+        previewWork?.cancel()
+        if !inside {
+            hidePreview()
+            return
+        }
+        let work = DispatchWorkItem { [weak self] in
+            self?.showPreview(url)
+        }
+        previewWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.8, execute: work)
+    }
+
+    private func showPreview(_ url: URL) {
+        guard let img = NSImage(contentsOf: url), let screen = window?.screen ?? NSScreen.main else { return }
+        let maxW = screen.visibleFrame.width * 0.7
+        let maxH = screen.visibleFrame.height * 0.7
+        let size = img.size
+        guard size.width > 0, size.height > 0 else { return }
+        let k = min(1, min(maxW / size.width, maxH / size.height))
+        let w = max(80, size.width * k), h = max(60, size.height * k)
+
+        let panel = previewPanel ?? {
+            let p = NSPanel(contentRect: .zero, styleMask: [.borderless, .nonactivatingPanel],
+                            backing: .buffered, defer: false)
+            p.isOpaque = true
+            p.backgroundColor = .black
+            p.hasShadow = true
+            p.level = .floating
+            p.ignoresMouseEvents = true
+            p.isReleasedWhenClosed = false
+            let iv = NSImageView()
+            iv.imageScaling = .scaleProportionallyUpOrDown
+            iv.autoresizingMask = [.width, .height]
+            p.contentView = iv
+            previewPanel = p
+            return p
+        }()
+        (panel.contentView as? NSImageView)?.image = img
+
+        // 跟着鼠标，但不出屏幕
+        let mouse = NSEvent.mouseLocation
+        var x = mouse.x + 22
+        var y = mouse.y - h - 22
+        let vf = screen.visibleFrame
+        if x + w > vf.maxX { x = mouse.x - w - 22 }
+        if y < vf.minY { y = mouse.y + 22 }
+        panel.setFrame(NSRect(x: x, y: y, width: w, height: h), display: true)
+        panel.orderFront(nil)
+    }
+
+    private func hidePreview() {
+        previewWork?.cancel()
+        previewPanel?.orderOut(nil)
     }
 
     // MARK: - 选择与键盘
@@ -586,10 +652,37 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         }
         menu.addItem(.separator())
         let reveal = NSMenuItem(title: "在 Finder 中显示", action: #selector(menuReveal(_:)),
-                                keyEquivalent: "")
+                                keyEquivalent: "r")
+        reveal.keyEquivalentModifierMask = [.command, .shift]
         reveal.target = self
         reveal.representedObject = url
         menu.addItem(reveal)
+
+        let copyPath = NSMenuItem(title: "拷贝文件路径", action: #selector(menuCopyPath(_:)),
+                                  keyEquivalent: "c")
+        copyPath.keyEquivalentModifierMask = [.command, .option]
+        copyPath.target = self
+        copyPath.representedObject = url
+        menu.addItem(copyPath)
+
+        // 重新压缩：默认不碰，藏在二级菜单里；已经是 JPEG/HEIC 的不再压（再压只会继续掉画质）
+        if url.pathExtension.lowercased() == "png" {
+            let pack = NSMenuItem(title: "重新压缩", action: nil, keyEquivalent: "")
+            let sub = NSMenu()
+            for (title, isJPEG) in [("转成 JPEG（质量 80）", true), ("转成 HEIC（质量 80）", false)] {
+                let it = NSMenuItem(title: title, action: #selector(menuRecompress(_:)), keyEquivalent: "")
+                it.target = self
+                it.representedObject = url
+                it.tag = isJPEG ? 1 : 0
+                sub.addItem(it)
+            }
+            pack.submenu = sub
+            menu.addItem(pack)
+        } else {
+            let done = NSMenuItem(title: "已是压缩格式，不再重新压缩", action: nil, keyEquivalent: "")
+            done.isEnabled = false
+            menu.addItem(done)
+        }
         let del = NSMenuItem(title: "删除这条", action: #selector(menuDelete(_:)), keyEquivalent: "")
         del.target = self
         del.representedObject = url
@@ -691,6 +784,33 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     @objc private func menuPin(_ sender: NSMenuItem) {
         guard let url = sender.representedObject as? URL else { return }
         onPin?(url)
+    }
+
+    @objc private func menuCopyPath(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        let pb = NSPasteboard.general
+        pb.clearContents()
+        pb.setString(url.path, forType: .string)
+        Toast.show("路径已拷贝")
+    }
+
+    /// 重新压缩：换更小的编码；没变小就什么都不动
+    @objc private func menuRecompress(_ sender: NSMenuItem) {
+        guard let url = sender.representedObject as? URL else { return }
+        let a = NSAlert()
+        a.messageText = "重新压缩这张？"
+        a.informativeText = "会把它重新编码成 \(sender.tag == 1 ? "JPEG" : "HEIC")（质量 80），原来的文件删掉。"
+            + "\n文字边缘会有轻微损失，需要原样保留的图别用这个。"
+        a.addButton(withTitle: "压缩")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        guard let r = History.recompress(url, toJPEG: sender.tag == 1) else {
+            Toast.show("没变小，保持原样")
+            return
+        }
+        Toast.show("省了 \(ByteCountFormatter.string(fromByteCount: r.saved, countStyle: .file))")
+        reload()
+        onChanged?()
     }
 
     @objc private func menuReveal(_ sender: NSMenuItem) {
@@ -844,8 +964,20 @@ final class HistoryRowView: NSView, NSDraggingSource {
         tracking = t
     }
 
-    override func mouseEntered(with event: NSEvent) { hovered = true; needsDisplay = true }
-    override func mouseExited(with event: NSEvent) { hovered = false; needsDisplay = true }
+    /// 悬停进出（面板拿去延时弹预览）
+    var onHover: ((Bool) -> Void)?
+
+    override func mouseEntered(with event: NSEvent) {
+        hovered = true
+        needsDisplay = true
+        onHover?(true)
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        hovered = false
+        needsDisplay = true
+        onHover?(false)
+    }
 
     override func rightMouseDown(with event: NSEvent) {
         onRightClick?(event.locationInWindow)

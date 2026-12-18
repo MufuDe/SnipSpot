@@ -1021,6 +1021,12 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
                                   action: #selector(menuCopy), keyEquivalent: "")
             copy.target = self
             menu.addItem(copy)
+            if n > 1 {
+                let stitch = NSMenuItem(title: "拼成一张长图（\(n) 张）…",
+                                        action: #selector(menuStitch), keyEquivalent: "")
+                stitch.target = self
+                menu.addItem(stitch)
+            }
             menu.addItem(.separator())
         }
         if multi {
@@ -1135,6 +1141,64 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
     }
 
     /// 当前选中的文件（按屏幕顺序）
+    /// 多选拼长图：按当前列表顺序竖着拼，说明条 + 8pt 间距，超高自动分页
+    @objc func menuStitch() {
+        let files = selectedFiles()
+        guard files.count > 1 else { return }
+        let plan = Stitch.plan(files)
+        let a = NSAlert()
+        a.messageText = "把 \(files.count) 张按当前顺序竖着拼起来？"
+        a.informativeText = "每张上方会加一行「文件名 · 时间」，张间留 8pt 白边；"
+            + "单张最高 20000px，按现在的高度会出 \(plan.pages) 张长图。"
+        a.addButton(withTitle: "放进历史")
+        a.addButton(withTitle: "另存到文件夹…")
+        a.addButton(withTitle: "取消")
+        let r = a.runModal()
+        guard r != .alertThirdButtonReturn else { return }
+
+        let pages = Stitch.compose(files)
+        guard !pages.isEmpty else {
+            Toast.show("这几张读不出来了")
+            return
+        }
+
+        if r == .alertSecondButtonReturn {
+            let panel = NSOpenPanel()
+            panel.canChooseDirectories = true
+            panel.canChooseFiles = false
+            panel.canCreateDirectories = true
+            panel.prompt = "存到这里"
+            panel.message = "选一个文件夹，长图按 长图-1.png、长图-2.png 存进去"
+            guard panel.runModal() == .OK, let dir = panel.url else { return }
+            var saved = 0
+            for (i, page) in pages.enumerated() {
+                guard let tiff = page.image.tiffRepresentation,
+                      let rep = NSBitmapImageRep(data: tiff),
+                      let png = rep.representation(using: .png, properties: [:]) else { continue }
+                let name = pages.count > 1 ? "长图-\(i + 1).png" : "长图.png"
+                let dst = uniqueURL(in: dir, name: name)
+                if (try? png.write(to: dst)) != nil { saved += 1 }
+            }
+            Toast.show(saved > 0 ? "存了 \(saved) 张长图" : "没存成")
+            return
+        }
+
+        var keys: [String] = []
+        for page in pages {
+            if let u = History.add(page.image) {
+                PinRecords.save(u.lastPathComponent, origin: .zero, shadow: false,
+                                size: NSSize(width: page.image.size.width, height: page.height),
+                                edited: false)
+                keys.append(u.lastPathComponent)
+            }
+        }
+        reload()
+        onChanged?()
+        Toast.show(keys.isEmpty ? "没拼出来" : (pages.count > 1
+            ? "拼成 \(pages.count) 张长图，已进历史"
+            : "拼成 1 张长图，已进历史"))
+    }
+
     private func selectedFiles() -> [URL] {
         selected.sorted().compactMap { urls.indices.contains($0) ? urls[$0] : nil }
     }

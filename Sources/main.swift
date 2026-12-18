@@ -1638,6 +1638,73 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-stitch") {
+            // 1.11.40 自检：多选拼长图（统一宽度、说明条、8pt 白边、超高自动分页）
+            // 造 1x 的纯色 PNG（不用 lockFocus，那个在 Retina 上会变 2x，尺寸对不上）
+            func block(_ c: NSColor, _ w: Int, _ h: Int) -> NSImage {
+                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                           bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                           isPlanar: false, colorSpaceName: .deviceRGB,
+                                           bytesPerRow: 0, bitsPerPixel: 0)!
+                rep.size = NSSize(width: w, height: h)
+                let g = NSGraphicsContext(bitmapImageRep: rep)!
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = g
+                c.setFill()
+                NSRect(x: 0, y: 0, width: w, height: h).fill()
+                NSGraphicsContext.restoreGraphicsState()
+                let im = NSImage(size: NSSize(width: w, height: h))
+                im.addRepresentation(rep)
+                return im
+            }
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("snipspot-stitch", isDirectory: true)
+            try? FileManager.default.removeItem(at: dir)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            func write(_ name: String, _ img: NSImage) -> URL {
+                let u = dir.appendingPathComponent(name)
+                if let t = img.tiffRepresentation, let rep = NSBitmapImageRep(data: t),
+                   let png = rep.representation(using: .png, properties: [:]) {
+                    try? png.write(to: u)
+                }
+                return u
+            }
+            let a = write("a.png", block(.systemRed, 600, 400))
+            let b = write("b.png", block(.systemGreen, 900, 300))
+            let c = write("c.png", block(.systemBlue, 400, 200))
+            let plan = Stitch.plan([a, b, c])
+            print("计划：\(plan.pages) 页（应为 1）· 总高 \(Int(plan.height))（应为 1436 = 上下各 8 的留白 + 三张的 18 说明条 + 600/300/450）")
+
+            let pages = Stitch.compose([a, b, c])
+            print("实际出图：\(pages.count) 张")
+            if let p1 = pages.first, let t = p1.image.tiffRepresentation,
+               let rep = NSBitmapImageRep(data: t) {
+                let sx = rep.pixelsWide / 2
+                func px(_ y: Int) -> String {
+                    guard let col = rep.colorAt(x: sx, y: y) else { return "?" }
+                    let r = Int(col.redComponent * 255), g = Int(col.greenComponent * 255), bl = Int(col.blueComponent * 255)
+                    return "\(r),\(g),\(bl)"
+                }
+                print("宽 \(rep.pixelsWide) 高 \(rep.pixelsHigh)（应为 900 × 1436）")
+                print("第 1 张中部 \(px(326))（应红 255,59,48）· 第 2 张中部 \(px(802))（应绿 40,205,65）· 第 3 张中部 \(px(1203))（应蓝 0,122,255）")
+                print("顶部白边 \(px(3))（应为 255,255,255）· 张与张之间 \(px(630))（应为 255,255,255）· 底部白边 \(px(1432))（应为 255,255,255）")
+            }
+
+            // 分页：三张 100×8000 的图，每张算下来 8026，20000 一页最多放 2 张
+            let t1 = write("t1.png", block(.systemGray, 100, 8000))
+            let t2 = write("t2.png", block(.systemGray, 100, 8000))
+            let t3 = write("t3.png", block(.systemGray, 100, 8000))
+            let tallPlan = Stitch.plan([t1, t2, t3])
+            let tallPages = Stitch.compose([t1, t2, t3])
+            print("超高：计划 \(tallPlan.pages) 页、实际 \(tallPages.count) 张（都应为 2：一页塞 2 张 16026，第 3 张另起一页 [16060, 8034]）")
+            print("每页高度：\(tallPages.map { Int($0.height) })（都不该超过 20000）")
+
+            try? FileManager.default.removeItem(at: dir)
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-histgroup") {
             // 1.11.39 自检：按日期分节（今天 / 昨天 / 更早）与每节的张数·占用
             func swatch2(_ c: NSColor) -> NSImage {

@@ -1206,6 +1206,9 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             it.tag = flag
             tagMenu.addItem(it)
         }
+        let imp = NSMenuItem(title: "导入标签清单…", action: #selector(menuImportTags), keyEquivalent: "")
+        imp.target = self
+        tagMenu.addItem(imp)
         let tagRoot = NSMenuItem(title: "标签", action: nil, keyEquivalent: "")
         tagRoot.submenu = tagMenu
         menu.addItem(tagRoot)
@@ -1350,6 +1353,54 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
     private func selectedFiles() -> [URL] {
         selected.sorted().compactMap { urls.indices.contains($0) ? urls[$0] : nil }
+    }
+
+    /// 导入标签清单：先算一遍给个数，确认了才真写
+    @objc func menuImportTags() {
+        let panel = NSOpenPanel()
+        panel.title = "导入标签清单"
+        panel.allowsMultipleSelection = false
+        panel.canChooseDirectories = false
+        panel.allowedContentTypes = [.plainText]
+        if let dir = Settings.lastSaveDir { panel.directoryURL = URL(fileURLWithPath: dir) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        guard let text = try? String(contentsOf: url, encoding: .utf8) else {
+            let a = NSAlert()
+            a.messageText = "读不出来"
+            a.informativeText = "这个文件不是 UTF-8 文本：\(url.lastPathComponent)"
+            a.addButton(withTitle: "知道了")
+            a.runModal()
+            return
+        }
+        let files = History.files()
+        let plan = TagImport.plan(text, files: files)
+        guard !plan.empty || !plan.missing.isEmpty else {
+            let a = NSAlert()
+            a.messageText = "没什么要改的"
+            a.informativeText = "配色和标签都已经是清单里的样子了。"
+            a.addButton(withTitle: "好")
+            a.runModal()
+            return
+        }
+        let a = NSAlert()
+        a.messageText = "导入标签清单？"
+        var lines: [String] = []
+        lines.append("改配色 \(plan.colors.count) 个标签")
+        lines.append("改标签 \(plan.assigns.count) 张图")
+        if !plan.newTags.isEmpty { lines.append("其中新标签：\(plan.newTags.joined(separator: "、"))") }
+        if !plan.missing.isEmpty { lines.append("找不到 \(plan.missing.count) 个文件（跳过）：\(plan.missing.prefix(3).joined(separator: "、"))\(plan.missing.count > 3 ? " 等" : "")") }
+        a.informativeText = lines.joined(separator: "\n")
+        a.addButton(withTitle: "导入")
+        a.addButton(withTitle: "取消")
+        guard a.runModal() == .alertFirstButtonReturn else { return }
+        let n = TagImport.apply(plan)
+        refreshTags()
+        reload()
+        let done = NSAlert()
+        done.messageText = "导入了"
+        done.informativeText = "配色 \(plan.colors.count) 个、标签 \(n) 张图"
+        done.addButton(withTitle: "好")
+        done.runModal()
     }
 
     /// 导出标签清单（txt）：汇总表，可选再带一份「文件名 → 标签」映射

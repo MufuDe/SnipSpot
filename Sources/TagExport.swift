@@ -64,20 +64,73 @@ enum TagExport {
         return String(format: "%016llx", bits)
     }
 
-    /// 两个指纹差多少位（0 = 一样，64 = 完全不像）
-    static func distance(_ a: String, _ b: String) -> Int {
-        guard let x = UInt64(a, radix: 16), let y = UInt64(b, radix: 16) else { return 64 }
-        return (x ^ y).nonzeroBitCount
+    /// 差分指纹（dHash）：缩到 17×16 灰度，逐行比较相邻像素明暗，得 256 位（64 个十六进制字符）。
+    /// 采得比 8×8 细一档——整屏截图里的小控件、图标不至于在缩图时被抹平。
+    static func fingerprint2(_ url: URL) -> String {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return "" }
+        let w = 17, h = 16
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                         bitsPerSample: 8, samplesPerPixel: 1, hasAlpha: false,
+                                         isPlanar: false, colorSpaceName: .deviceWhite,
+                                         bytesPerRow: w, bitsPerPixel: 8) else { return "" }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        NSImage(cgImage: img, size: NSSize(width: w, height: h))
+            .draw(in: NSRect(x: 0, y: 0, width: w, height: h))
+        NSGraphicsContext.restoreGraphicsState()
+
+        var grid = [Double](repeating: 0, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w {
+                guard let c = rep.colorAt(x: x, y: y) else { return "" }
+                grid[y * w + x] = Double(c.whiteComponent)
+            }
+        }
+        var words = [UInt64](repeating: 0, count: 4)
+        var i = 0
+        for y in 0..<h {
+            for x in 0..<(w - 1) {
+                if grid[y * w + x] > grid[y * w + x + 1] {
+                    words[i / 64] |= (UInt64(1) << UInt64(i % 64))
+                }
+                i += 1
+            }
+        }
+        return words.map { String(format: "%016llx", $0) }.joined()
     }
 
-    /// 每张图带哪些标签：文件名 · 标签 · 尺寸 · 修改时间 · 指纹
+    /// 两个指纹差多少位（0 = 一样；64 位指纹满值 64，256 位指纹满值 256）
+    static func distance(_ a: String, _ b: String) -> Int {
+        let n = a.count
+        guard n > 0, n == b.count, n % 16 == 0 else { return max(a.count, b.count) * 4 }
+        var total = 0
+        var i = a.startIndex
+        var j = b.startIndex
+        while i < a.endIndex {
+            let ai = a.index(i, offsetBy: 16), bj = b.index(j, offsetBy: 16)
+            guard let x = UInt64(a[i..<ai], radix: 16), let y = UInt64(b[j..<bj], radix: 16) else {
+                return n * 4
+            }
+            total += (x ^ y).nonzeroBitCount
+            i = ai; j = bj
+        }
+        return total
+    }
+
+    /// 判同阈值：64 位指纹 8 位以内、256 位指纹 24 位以内都算同一张
+    static func threshold(for count: Int) -> Int { count > 16 ? 24 : 8 }
+
+    /// 每张图带哪些标签：文件名 · 标签 · 尺寸 · 修改时间 · 指纹（均值）· 指纹2（差分）
     static func mappingLines(_ files: [URL]) -> [String] {
-        var out = ["文件名\t标签\t尺寸\t修改时间\t指纹"]
+        var out = ["文件名\t标签\t尺寸\t修改时间\t指纹\t指纹2"]
         for f in files {
             let tags = PinRecords.tags(f.lastPathComponent)
             guard !tags.isEmpty else { continue }
             let m = meta(f)
-            out.append("\(f.lastPathComponent)\t\(tags.joined(separator: ","))\t\(m.w)x\(m.h)\t\(m.date)\t\(fingerprint(f))")
+            out.append("\(f.lastPathComponent)\t\(tags.joined(separator: ","))\t\(m.w)x\(m.h)\t\(m.date)"
+                       + "\t\(fingerprint(f))\t\(fingerprint2(f))")
         }
         return out
     }

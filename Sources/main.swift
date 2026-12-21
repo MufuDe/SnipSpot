@@ -1749,6 +1749,66 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-tagdhash") {
+            // 1.11.54 自检：差分指纹（dHash 17×16 = 256 位）对「版式相近但内容不同」的截图区分度
+            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snipspot-tagdhash-test")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+            /// variant 0/1 是两张版式相近的「截图」：顶栏 + 侧栏 + 几行文字条
+            func shot(_ name: String, _ variant: Int) -> URL {
+                let side = 120
+                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
+                                           bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                           isPlanar: false, colorSpaceName: .deviceRGB,
+                                           bytesPerRow: 0, bitsPerPixel: 0)!
+                rep.size = NSSize(width: side, height: side)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                NSColor.white.setFill(); NSRect(x: 0, y: 0, width: side, height: side).fill()
+                NSColor(white: 0.55, alpha: 1).setFill()
+                if variant == 0 {
+                    NSRect(x: 0, y: 104, width: 120, height: 16).fill()       // 顶栏通长
+                    NSRect(x: 0, y: 8, width: 26, height: 92).fill()          // 左栏
+                    for k in 0..<4 { NSRect(x: 34, y: CGFloat(88 - k * 12), width: 70, height: 5).fill() }
+                } else {
+                    NSRect(x: 0, y: 104, width: 64, height: 16).fill()        // 顶栏半长
+                    NSRect(x: 96, y: 8, width: 24, height: 92).fill()         // 右栏
+                    for k in 0..<3 { NSRect(x: 8, y: CGFloat(80 - k * 14), width: 40, height: 5).fill() }
+                }
+                NSGraphicsContext.restoreGraphicsState()
+                let url = dir.appendingPathComponent(name)
+                try? rep.representation(using: .png, properties: [:])?.write(to: url)
+                return url
+            }
+
+            let a = shot("shot-a.png", 0)
+            let b = shot("shot-b.png", 1)
+            let aAgain = shot("shot-a2.png", 0)
+
+            let ha = TagExport.fingerprint2(a), hb = TagExport.fingerprint2(b)
+            print("dHash 长度 \(ha.count)（应 64）· \(ha.count == 64)")
+            let same = TagExport.distance(ha, TagExport.fingerprint2(aAgain))
+            print("同一张图另存：差 \(same) 位（应 ≤24）· \(same <= 24)")
+            let dAB = TagExport.distance(ha, hb)
+            let aAB = TagExport.distance(TagExport.fingerprint(a), TagExport.fingerprint(b))
+            print("两张近似版式：均值指纹差 \(aAB)/64 · 差分指纹差 \(dAB)/256（差分应 >24）· \(dAB > 24)")
+
+            // 只有差分指纹、名字也改了 → 靠它认人
+            let text = "文件名\t标签\t尺寸\t修改时间\t指纹\t指纹2\nrenamed.png\t项目A\t\t\t\t\(hb)\n"
+            let plan = TagImport.plan(text, files: [a, b])
+            print("靠差分指纹认到 shot-b · \(plan.fuzzy.first?.to == "shot-b.png") 方式「\(plan.fuzzy.first?.by ?? "-")」")
+            print("没认错到 shot-a · \(plan.assigns.first?.url.lastPathComponent == "shot-b.png")")
+
+            // 老清单只有均值指纹（第 5 列），照旧能用
+            let legacy = "文件名\t标签\t尺寸\t修改时间\t指纹\nrenamed.png\t项目A\t\t\t\(TagExport.fingerprint(b))\n"
+            print("老五列清单仍按均值指纹认 · \(TagImport.plan(legacy, files: [a, b]).fuzzy.first?.to == "shot-b.png")")
+
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-taghash") {
             // 1.11.53 自检：8×8 均值哈希认人（跟文件名、时间无关），差 ≤8 位算同一张
             let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snipspot-taghash-test")
@@ -1837,7 +1897,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             PinRecords.setTags(real.lastPathComponent, ["项目A"])
             let row = TagExport.mappingLines([real])
-            print("表头：\(row[0]) · \(row[0] == "文件名\t标签\t尺寸\t修改时间\t指纹")")
+            print("表头：\(row[0]) · \(row[0] == "文件名\t标签\t尺寸\t修改时间\t指纹\t指纹2")")
             print("数据行：\(row.count > 1 ? row[1] : "-") · \(row.count > 1 && row[1].hasPrefix("real.png\t项目A\t60x40\t\(stamp)\t"))")
 
             // 清单里写的是旧名字（本机没有），尺寸+时间指向 real.png
@@ -1941,7 +2001,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             print("汇总行：\(summary[1])（应 \(want)）· \(summary[1] == want)")
 
             let map = TagExport.mappingLines([a, b])
-            print("映射表头：\(map[0])（应五列）· \(map[0] == "文件名\t标签\t尺寸\t修改时间\t指纹")")
+            print("映射表头：\(map[0])（应六列）· \(map[0] == "文件名\t标签\t尺寸\t修改时间\t指纹\t指纹2")")
             print("映射行（按字典序）：\(map[1]) · \(map[1].hasPrefix("alpha.png\t紧急,项目A\t60x40\t"))")
             print("映射行 2：\(map[2]) · \(map[2].hasPrefix("beta.png\t项目A\t60x40\t"))")
 
@@ -1953,7 +2013,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             let out = dir.appendingPathComponent("标签清单.txt")
             print("写盘成功 · \(TagExport.write(full, to: out)) 字节 \((try? Data(contentsOf: out).count) ?? -1)")
-            print("表头五列写到盘上 · \((try? String(contentsOf: out, encoding: .utf8))?.contains("文件名\t标签\t尺寸\t修改时间\t指纹") == true)")
+            print("表头六列写到盘上 · \((try? String(contentsOf: out, encoding: .utf8))?.contains("文件名\t标签\t尺寸\t修改时间\t指纹\t指纹2") == true)")
 
             PinRecords.setTags(a.lastPathComponent, [])
             PinRecords.setTags(b.lastPathComponent, [])

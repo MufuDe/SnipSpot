@@ -32,14 +32,52 @@ enum TagExport {
         return (w, h, d.map { dateFormat.string(from: $0) } ?? "")
     }
 
-    /// 每张图带哪些标签：文件名 · 标签 · 尺寸 · 修改时间
+    /// 内容指纹：缩到 8×8 灰度、按均值二值化成 64 位（16 个十六进制字符）。
+    /// 跟文件名、修改时间都无关，同一张图重新存一遍也基本不变——导入时最后一级靠它认人。
+    static func fingerprint(_ url: URL) -> String {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let img = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return "" }
+        let side = 8
+        guard let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
+                                         bitsPerSample: 8, samplesPerPixel: 1, hasAlpha: false,
+                                         isPlanar: false, colorSpaceName: .deviceWhite,
+                                         bytesPerRow: side, bitsPerPixel: 8) else { return "" }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        NSGraphicsContext.current?.imageInterpolation = .high
+        NSImage(cgImage: img, size: NSSize(width: side, height: side))
+            .draw(in: NSRect(x: 0, y: 0, width: side, height: side))
+        NSGraphicsContext.restoreGraphicsState()
+
+        var vals: [Double] = []
+        vals.reserveCapacity(side * side)
+        for y in 0..<side {
+            for x in 0..<side {
+                guard let c = rep.colorAt(x: x, y: y) else { return "" }
+                vals.append(Double(c.whiteComponent))
+            }
+        }
+        guard vals.count == side * side else { return "" }
+        let avg = vals.reduce(0, +) / Double(vals.count)
+        var bits: UInt64 = 0
+        for (i, v) in vals.enumerated() where v >= avg { bits |= (UInt64(1) << UInt64(i)) }
+        return String(format: "%016llx", bits)
+    }
+
+    /// 两个指纹差多少位（0 = 一样，64 = 完全不像）
+    static func distance(_ a: String, _ b: String) -> Int {
+        guard let x = UInt64(a, radix: 16), let y = UInt64(b, radix: 16) else { return 64 }
+        return (x ^ y).nonzeroBitCount
+    }
+
+    /// 每张图带哪些标签：文件名 · 标签 · 尺寸 · 修改时间 · 指纹
     static func mappingLines(_ files: [URL]) -> [String] {
-        var out = ["文件名\t标签\t尺寸\t修改时间"]
+        var out = ["文件名\t标签\t尺寸\t修改时间\t指纹"]
         for f in files {
             let tags = PinRecords.tags(f.lastPathComponent)
             guard !tags.isEmpty else { continue }
             let m = meta(f)
-            out.append("\(f.lastPathComponent)\t\(tags.joined(separator: ","))\t\(m.w)x\(m.h)\t\(m.date)")
+            out.append("\(f.lastPathComponent)\t\(tags.joined(separator: ","))\t\(m.w)x\(m.h)\t\(m.date)\t\(fingerprint(f))")
         }
         return out
     }

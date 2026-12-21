@@ -17,16 +17,30 @@ enum TagImport {
 
     struct Plan {
         var colors: [(tag: String, key: String)] = []      // 需要落库的配色（只收和现在不一致的）
-        var assigns: [(url: URL, tags: [String])] = []     // 需要写回标签的文件
+        var assigns: [(url: URL, tags: [String])] = []     // 需要写回标签的文件（历史里的）
+        var external: [(url: URL, tags: [String], from: String)] = []   // 图片文件夹里对上的（不在历史里）
+        var dupNames: [String] = []                        // 文件夹里重名多份，分不清，跳过
         var fuzzy: [(from: String, to: String, by: String)] = []   // 文件名对不上、靠指纹或尺寸+时间认出来的
         var missing: [String] = []                         // 清单里有、本机找不到的文件名
         var newTags: [String] = []                         // 本机从没出现过的标签名
-        var empty: Bool { colors.isEmpty && assigns.isEmpty }
+        var empty: Bool { colors.isEmpty && assigns.isEmpty && external.isEmpty }
         /// 没对上的存成一份 txt，让人回头自己找
         func missingText() -> String {
-            guard !missing.isEmpty else { return "" }
-            return (["文件名\t原因"] + missing.map { "\($0)\t本机没有同名文件，尺寸和修改时间也没对上" })
-                .joined(separator: "\n") + "\n"
+            guard !missing.isEmpty || !dupNames.isEmpty else { return "" }
+            var rows = ["文件名\t原因"]
+            rows += missing.map { "\($0)\t本机没有同名文件，尺寸和修改时间也没对上" }
+            rows += dupNames.map { "\($0)\t图片文件夹里同名多份，分不清是哪张" }
+            return rows.joined(separator: "\n") + "\n"
+        }
+
+        /// 图片文件夹里对上的那些：文件名、标签、清单里的原名、位置
+        func externalText() -> String {
+            guard !external.isEmpty else { return "" }
+            var rows = ["文件名\t标签\t清单里的名字\t位置"]
+            for e in external {
+                rows.append("\(e.url.lastPathComponent)\t\(e.tags.joined(separator: ","))\t\(e.from)\t\(e.url.deletingLastPathComponent().path)")
+            }
+            return rows.joined(separator: "\n") + "\n"
         }
     }
 
@@ -89,19 +103,58 @@ enum TagImport {
         return abs(da.timeIntervalSince(db)) <= tolerance
     }
 
+    /// 认得的图片后缀（跟历史面板一致）
+    static let imageExts: Set<String> = ["png", "jpg", "jpeg", "heic", "tif", "tiff", "gif", "bmp", "webp"]
+
+    /// 扫一个文件夹里的图（最多往下 4 层，跳过隐藏项）。换机器后图堆在某个文件夹里时用
+    static func images(in dir: URL, maxDepth: Int = 4) -> [URL] {
+        let fm = FileManager.default
+        guard let en = fm.enumerator(at: dir, includingPropertiesForKeys: [.isRegularFileKey],
+                                    options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { return [] }
+        var out: [URL] = []
+        for case let url as URL in en {
+            if url.pathComponents.count - dir.pathComponents.count > maxDepth { continue }
+            guard imageExts.contains(url.pathExtension.lowercased()) else { continue }
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue else { continue }
+            out.append(url)
+        }
+        return out.sorted { $0.path < $1.path }
+    }
+
     /// 只看不动：算出要改哪些配色、哪些文件、哪些找不到
-    static func plan(_ text: String, files: [URL]) -> Plan {
+    /// - Parameter extra: 额外候选（图片文件夹里扫出来的图），只在历史里没有同名文件时才用
+    static func plan(_ text: String, files: [URL], extra: [URL] = []) -> Plan {
         let parsed = parse(text)
         var plan = Plan()
         let existing = Set(PinRecords.allTags())
 
+        // 候选：历史里的 + 图片文件夹里的（同名以历史为准；文件夹内部重名的分不清，不用）
         var byName: [String: URL] = [:]
-        for f in files { byName[f.lastPathComponent.lowercased()] = f }
+        var inHistory = Set<String>()
+        for f in files {
+            let n = f.lastPathComponent.lowercased()
+            byName[n] = f
+            inHistory.insert(n)
+        }
+        var extraCount: [String: Int] = [:]
+        for f in extra { extraCount[f.lastPathComponent.lowercased(), default: 0] += 1 }
+        var extraList: [URL] = []
+        for f in extra where !inHistory.contains(f.lastPathComponent.lowercased()) {
+            let n = f.lastPathComponent.lowercased()
+            if (extraCount[n] ?? 0) > 1 {
+                if !plan.dupNames.contains(f.lastPathComponent) { plan.dupNames.append(f.lastPathComponent) }
+                continue
+            }
+            byName[n] = f
+            extraList.append(f)
+        }
+
         var claimed = Set<String>()
-        // 本机每张图的尺寸 + 时间 + 指纹，后面文件名对不上时挨个试
-        let metas = files.map { (url: $0, size: sizeText($0), date: dateText($0),
-                                 hash: TagExport.fingerprint($0),
-                                 hash2: TagExport.fingerprint2($0)) }
+        // 每张候选图的尺寸 + 时间 + 指纹，后面文件名对不上时挨个试
+        let metas = (files + extraList).map { (url: $0, size: sizeText($0), date: dateText($0),
+                                               hash: TagExport.fingerprint($0),
+                                               hash2: TagExport.fingerprint2($0)) }
 
         for (tag, colorName) in parsed.colors {
             if !existing.contains(tag) { plan.newTags.append(tag) }
@@ -119,7 +172,7 @@ enum TagImport {
                 if let hit = metas.first(where: { m in
                     m.hash2.count == row.hash2.count
                         && TagExport.distance(m.hash2, row.hash2) <= TagExport.threshold(for: row.hash2.count)
-                        && !claimed.contains(m.url.lastPathComponent.lowercased())
+                        && !claimed.contains(m.url.path)
                 }) {
                     target = hit.url
                     let d = TagExport.distance(hit.hash2, row.hash2)
@@ -130,7 +183,7 @@ enum TagImport {
                 if let hit = metas.first(where: { m in
                     m.hash.count == row.hash.count
                         && TagExport.distance(m.hash, row.hash) <= TagExport.threshold(for: row.hash.count)
-                        && !claimed.contains(m.url.lastPathComponent.lowercased())
+                        && !claimed.contains(m.url.path)
                 }) {
                     target = hit.url
                     let d = TagExport.distance(hit.hash, row.hash)
@@ -140,16 +193,19 @@ enum TagImport {
             if target == nil, !row.size.isEmpty, !row.date.isEmpty {
                 if let hit = metas.first(where: { m in
                     m.size == row.size && nearInTime(m.date, row.date)
-                        && !claimed.contains(m.url.lastPathComponent.lowercased())
+                        && !claimed.contains(m.url.path)
                 }) {
                     target = hit.url
                     plan.fuzzy.append((row.name, hit.url.lastPathComponent, "尺寸+时间"))
                 }
             }
             guard let url = target else { plan.missing.append(row.name); continue }
-            claimed.insert(url.lastPathComponent.lowercased())
-            if PinRecords.tags(url.lastPathComponent).sorted() != row.tags.sorted() {
+            claimed.insert(url.path)
+            guard PinRecords.tags(url.lastPathComponent).sorted() != row.tags.sorted() else { continue }
+            if inHistory.contains(url.lastPathComponent.lowercased()) {
                 plan.assigns.append((url, row.tags))
+            } else {
+                plan.external.append((url, row.tags, row.name))
             }
         }
         plan.newTags.sort()
@@ -161,6 +217,7 @@ enum TagImport {
     static func apply(_ plan: Plan) -> Int {
         for c in plan.colors { TagPalette.setColor(c.key, for: c.tag) }
         for a in plan.assigns { PinRecords.setTags(a.url.lastPathComponent, a.tags) }
-        return plan.assigns.count
+        for e in plan.external { PinRecords.setTags(e.url.lastPathComponent, e.tags) }
+        return plan.assigns.count + plan.external.count
     }
 }

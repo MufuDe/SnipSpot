@@ -1749,6 +1749,88 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-tagfolder") {
+            // 1.11.55 自检：导入时再指一个「图片文件夹」，历史和文件夹一起当候选
+            let base = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snipspot-tagfolder-test")
+            try? FileManager.default.removeItem(at: base)
+            let histDir = base.appendingPathComponent("历史", isDirectory: true)
+            let imgDir = base.appendingPathComponent("图片", isDirectory: true)
+            let deepDir = imgDir.appendingPathComponent("子目录", isDirectory: true)
+            let dupDir = base.appendingPathComponent("重名", isDirectory: true)
+            for d in [histDir, imgDir, deepDir, dupDir] {
+                try? FileManager.default.createDirectory(at: d, withIntermediateDirectories: true)
+            }
+
+            func shot(_ url: URL, _ variant: Int) {
+                let side = 120
+                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: side, pixelsHigh: side,
+                                           bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                           isPlanar: false, colorSpaceName: .deviceRGB,
+                                           bytesPerRow: 0, bitsPerPixel: 0)!
+                rep.size = NSSize(width: side, height: side)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                NSColor.white.setFill(); NSRect(x: 0, y: 0, width: side, height: side).fill()
+                NSColor(white: 0.55, alpha: 1).setFill()
+                if variant == 0 {
+                    NSRect(x: 0, y: 104, width: 120, height: 16).fill()
+                    NSRect(x: 0, y: 8, width: 26, height: 92).fill()
+                    for k in 0..<4 { NSRect(x: 34, y: CGFloat(88 - k * 12), width: 70, height: 5).fill() }
+                } else {
+                    NSRect(x: 0, y: 104, width: 64, height: 16).fill()
+                    NSRect(x: 96, y: 8, width: 24, height: 92).fill()
+                    for k in 0..<3 { NSRect(x: 8, y: CGFloat(80 - k * 14), width: 40, height: 5).fill() }
+                }
+                NSGraphicsContext.restoreGraphicsState()
+                try? rep.representation(using: .png, properties: [:])?.write(to: url)
+            }
+
+            let inHist = histDir.appendingPathComponent("old-shot.png")
+            shot(inHist, 0)
+            shot(histDir.appendingPathComponent("note.txt111"), 1)   // 非图片，扫的时候要跳过
+            let inFolder = imgDir.appendingPathComponent("renamed-x.png")
+            shot(inFolder, 1)
+            shot(deepDir.appendingPathComponent("deep-shot.png"), 0)
+            // 同名要在两个子目录里造：macOS 默认文件系统不分大小写，同目录换个大小写还是同一个文件
+            let dupA = dupDir.appendingPathComponent("甲", isDirectory: true)
+            let dupB = dupDir.appendingPathComponent("乙", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dupA, withIntermediateDirectories: true)
+            try? FileManager.default.createDirectory(at: dupB, withIntermediateDirectories: true)
+            shot(dupA.appendingPathComponent("dup.png"), 0)
+            shot(dupB.appendingPathComponent("dup.png"), 1)
+
+            let h2 = TagExport.fingerprint2(inFolder)
+            // 清单里只留差分指纹，名字也对不上、尺寸时间都空
+            let text = "文件名\t标签\t尺寸\t修改时间\t指纹\t指纹2\nold-name.png\t项目A\t\t\t\t\(h2)\n"
+
+            let only = TagImport.plan(text, files: [inHist])
+            print("不指文件夹：认不到 · \(only.external.isEmpty && only.missing == ["old-name.png"])")
+
+            let imgs = TagImport.images(in: imgDir)
+            print("扫文件夹：找到 \(imgs.count) 张（应 2，跳过 txt）· \(imgs.count == 2)")
+
+            let withFolder = TagImport.plan(text, files: [inHist], extra: imgs)
+            print("指了文件夹：靠差分指纹认到 · \(withFolder.external.first?.url.lastPathComponent == "renamed-x.png") 方式「\(withFolder.fuzzy.first?.by ?? "-")」")
+            print("认到的是文件夹里的那张、不写进历史那组 · \(withFolder.assigns.isEmpty && withFolder.external.count == 1)")
+            print("文件夹对照表有表头 · \(withFolder.externalText().hasPrefix("文件名\t标签\t清单里的名字\t位置"))")
+
+            // 文件夹里重名多份 → 分不清，跳过
+            let dups = TagImport.images(in: dupDir)
+            let pdup = TagImport.plan("文件名\t标签\nold-name.png\t项目B\n", files: [], extra: dups)
+            print("重名多份：扫到 \(dups.count) 张、判重 \(pdup.dupNames.count) 个 · \(pdup.dupNames.count == 1) 名字 \(pdup.dupNames.first ?? "-")")
+
+            // 历史里同名的优先，文件夹里的同名片不用
+            let sameName = imgDir.appendingPathComponent("old-shot.png")
+            shot(sameName, 1)
+            let pSame = TagImport.plan("文件名\t标签\nold-shot.png\t项目C\n", files: [inHist], extra: TagImport.images(in: imgDir))
+            print("同名以历史为准 · \(pSame.assigns.first?.url.path == inHist.path) 文件夹那些不参与 · \(pSame.external.isEmpty)")
+
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-tagdhash") {
             // 1.11.54 自检：差分指纹（dHash 17×16 = 256 位）对「版式相近但内容不同」的截图区分度
             let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snipspot-tagdhash-test")

@@ -1749,6 +1749,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-tagexport") {
+            // 1.11.50 自检：标签清单 txt 的表头、汇总行、可选的「文件名 → 标签」映射
+            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snipspot-tagexport-test")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let a = dir.appendingPathComponent("alpha.png")
+            let b = dir.appendingPathComponent("beta.png")
+            for u in [a, b] { try? Data().write(to: u) }
+            PinRecords.setTags(a.lastPathComponent, ["项目A", "紧急"])
+            PinRecords.setTags(b.lastPathComponent, ["项目A"])
+
+            let counts: [(tag: String, count: Int)] = [("项目A", 2), ("紧急", 1)]
+            let summary = TagExport.tagLines(counts)
+            print("汇总表头：\(summary[0])（应「标签\t张数\t颜色」）· \(summary[0] == "标签\t张数\t颜色")")
+            let want = "项目A\t2\t\(TagPalette.name(TagPalette.key(for: "项目A")))"
+            print("汇总行：\(summary[1])（应 \(want)）· \(summary[1] == want)")
+
+            let map = TagExport.mappingLines([a, b])
+            print("映射表头：\(map[0])（应「文件名\t标签」）· \(map[0] == "文件名\t标签")")
+            print("映射行（按字典序）：\(map[1]) · \(map[1] == "alpha.png\t紧急,项目A")")
+            print("映射行 2：\(map[2]) · \(map[2] == "beta.png\t项目A")")
+
+            let only = TagExport.body(counts: counts, files: [a, b], withMapping: false)
+            print("不带映射时 2 行（表头+2 标签）· \(only.split(separator: "\n").count == 3 && !only.contains("\t\n"))")
+            let full = TagExport.body(counts: counts, files: [a, b], withMapping: true)
+            print("带映射共 \(full.split(separator: "\n").count) 行（3 汇总 + 空行 + 3 映射；split 丢空行故为 6）· \(full.split(separator: "\n").count == 6 && full.contains("\n\n"))")
+            print("文件名：\(TagExport.defaultName(withMapping: true)) / \(TagExport.defaultName(withMapping: false))")
+
+            let out = dir.appendingPathComponent("标签清单.txt")
+            print("写盘成功 · \(TagExport.write(full, to: out)) 字节 \((try? Data(contentsOf: out).count) ?? -1)")
+
+            PinRecords.setTags(a.lastPathComponent, [])
+            PinRecords.setTags(b.lastPathComponent, [])
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-searchrec") {
             // 1.11.49 自检：最近搜索只留 5 条、重复提前、Esc 清空
             let saved = Settings.recentSearches

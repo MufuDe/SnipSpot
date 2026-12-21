@@ -1749,6 +1749,44 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-tagimport") {
+            // 1.11.51 自检：读回清单 → 还原配色 + 把标签贴回文件 + 找不到的列出来
+            let savedColors = Settings.tagColors
+            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snipspot-tagimport-test")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let a = dir.appendingPathComponent("alpha.png")
+            try? Data().write(to: a)
+            PinRecords.setTags(a.lastPathComponent, [])
+
+            // LF 版（mac 导出）与 CRLF 版（win 导出）都要认
+            let lf = "标签\t张数\t颜色\n项目A\t2\t红\n紧急\t1\t蓝\n\n文件名\t标签\nalpha.png\t项目A,紧急\nghost.png\t项目B\n"
+            let crlf = lf.replacingOccurrences(of: "\n", with: "\r\n")
+
+            let p1 = TagImport.plan(lf, files: [a])
+            print("配色待改 \(p1.colors.count)（应 2）· \(p1.colors.count == 2)")
+            print("项目A → red · \(p1.colors.contains { $0.tag == "项目A" && $0.key == "red" })")
+            print("要写的文件 \(p1.assigns.count)（应 1）· \(p1.assigns.count == 1)")
+            print("alpha 的标签 · \(p1.assigns.first?.tags.joined(separator: ",") ?? "-") · \(p1.assigns.first?.tags == ["紧急", "项目A"])")
+            print("找不到 ghost.png · \(p1.missing == ["ghost.png"])")
+            print("新标签 \(p1.newTags) · \(p1.newTags.contains("项目A") && p1.newTags.contains("项目B"))")
+
+            let p2 = TagImport.plan(crlf, files: [a])
+            print("CRLF 版同结果 · \(p2.colors.count == 2 && p2.assigns.count == 1 && p2.missing.count == 1)")
+
+            let n = TagImport.apply(p1)
+            print("写入 \(n) 张 · \(n == 1)，alpha 现在是 \(PinRecords.tags(a.lastPathComponent).joined(separator: ","))")
+            print("配色落库 · \(TagPalette.storedKey(for: "项目A") == "red")")
+            let again = TagImport.plan(lf, files: [a])
+            print("再导一次只剩 1 条找不到、0 处改动 · \(again.colors.isEmpty && again.assigns.isEmpty && again.missing.count == 1)")
+
+            Settings.tagColors = savedColors
+            PinRecords.setTags(a.lastPathComponent, [])
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-tagexport") {
             // 1.11.50 自检：标签清单 txt 的表头、汇总行、可选的「文件名 → 标签」映射
             let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snipspot-tagexport-test")

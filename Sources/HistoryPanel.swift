@@ -1372,8 +1372,40 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
             a.runModal()
             return
         }
+        // 换机器/换盘以后图常堆在某个文件夹里，问一句要不要把那个文件夹也算进候选
+        var extra: [URL] = []
+        let ask = NSAlert()
+        ask.messageText = "只在本机历史里找，还是再指一个图片文件夹？"
+        ask.informativeText = "图已经拷到本机某个文件夹、历史里没有的话，选后者——"
+            + "会按文件名 → 差分指纹 → 均值指纹 → 尺寸+时间来认。"
+        ask.addButton(withTitle: "只在历史里找")
+        ask.addButton(withTitle: "再选图片文件夹…")
+        ask.addButton(withTitle: "取消")
+        let choice = ask.runModal()
+        if choice == .alertThirdButtonReturn { return }
+        if choice == .alertSecondButtonReturn {
+            let dir = NSOpenPanel()
+            dir.title = "选图片所在的文件夹"
+            dir.canChooseDirectories = true
+            dir.canChooseFiles = false
+            dir.allowsMultipleSelection = false
+            dir.prompt = "用这个文件夹"
+            dir.message = "会往下翻 4 层，只认图片文件"
+            if let last = Settings.lastSaveDir { dir.directoryURL = URL(fileURLWithPath: last) }
+            guard dir.runModal() == .OK, let folder = dir.url else { return }
+            extra = TagImport.images(in: folder)
+            if extra.isEmpty {
+                let a = NSAlert()
+                a.messageText = "这个文件夹里没找到图"
+                a.informativeText = "只认 png / jpg / heic / tiff / gif / bmp / webp。"
+                a.addButton(withTitle: "知道了")
+                a.runModal()
+                return
+            }
+        }
+
         let files = History.files()
-        let plan = TagImport.plan(text, files: files)
+        let plan = TagImport.plan(text, files: files, extra: extra)
         guard !plan.empty || !plan.missing.isEmpty else {
             let a = NSAlert()
             a.messageText = "没什么要改的"
@@ -1386,13 +1418,17 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         a.messageText = "导入标签清单？"
         var lines: [String] = []
         lines.append("改配色 \(plan.colors.count) 个标签")
-        lines.append("改标签 \(plan.assigns.count) 张图")
+        lines.append("改标签 \(plan.assigns.count) 张历史里的图")
+        if !extra.isEmpty {
+            lines.append("图片文件夹里另有 \(plan.external.count) 张对上（共扫了 \(extra.count) 张）")
+        }
         if !plan.newTags.isEmpty { lines.append("其中新标签：\(plan.newTags.joined(separator: "、"))") }
         if !plan.fuzzy.isEmpty {
             let one = plan.fuzzy[0]
             lines.append("靠\(one.by)认出来 \(plan.fuzzy.count) 张：\(one.from) → \(one.to)")
         }
         if !plan.missing.isEmpty { lines.append("找不到 \(plan.missing.count) 个文件（跳过）：\(plan.missing.prefix(3).joined(separator: "、"))\(plan.missing.count > 3 ? " 等" : "")") }
+        if !plan.dupNames.isEmpty { lines.append("文件夹里同名多份、分不清的 \(plan.dupNames.count) 个（跳过）：\(plan.dupNames.prefix(2).joined(separator: "、"))") }
         a.informativeText = lines.joined(separator: "\n")
         a.addButton(withTitle: "导入")
         a.addButton(withTitle: "取消")
@@ -1402,16 +1438,35 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         reload()
         let done = NSAlert()
         done.messageText = "导入了"
-        done.informativeText = "配色 \(plan.colors.count) 个、标签 \(n) 张图"
+        done.informativeText = plan.external.isEmpty
+            ? "配色 \(plan.colors.count) 个、标签 \(n) 张图"
+            : "配色 \(plan.colors.count) 个、标签 \(n) 张图（其中 \(plan.external.count) 张来自图片文件夹）"
         done.addButton(withTitle: "好")
-        // 有对不上的，给个「存成 txt」让人回头自己找
-        if !plan.missing.isEmpty { done.addButton(withTitle: "存下没对上的…") }
-        if done.runModal() == .alertSecondButtonReturn {
+        // 按钮按需追加，位置记下来，别写死序号
+        var saveMissingAt = -1, saveExternalAt = -1
+        if !plan.missing.isEmpty || !plan.dupNames.isEmpty {
+            saveMissingAt = done.buttons.count
+            done.addButton(withTitle: "存下没对上的…")
+        }
+        if !plan.external.isEmpty {
+            saveExternalAt = done.buttons.count
+            done.addButton(withTitle: "存下文件夹的对照表…")
+        }
+        let r = done.runModal()
+        let idx = r.rawValue - NSApplication.ModalResponse.alertFirstButtonReturn.rawValue
+        if idx == saveMissingAt {
             let save = NSSavePanel()
             save.nameFieldStringValue = "没对上的文件.txt"
             save.allowedContentTypes = [.plainText]
             if save.runModal() == .OK, let url = save.url {
                 try? plan.missingText().write(to: url, atomically: true, encoding: .utf8)
+            }
+        } else if idx == saveExternalAt {
+            let save = NSSavePanel()
+            save.nameFieldStringValue = "文件夹对上的图.txt"
+            save.allowedContentTypes = [.plainText]
+            if save.runModal() == .OK, let url = save.url {
+                try? plan.externalText().write(to: url, atomically: true, encoding: .utf8)
             }
         }
     }

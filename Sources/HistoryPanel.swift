@@ -1388,6 +1388,10 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         lines.append("改配色 \(plan.colors.count) 个标签")
         lines.append("改标签 \(plan.assigns.count) 张图")
         if !plan.newTags.isEmpty { lines.append("其中新标签：\(plan.newTags.joined(separator: "、"))") }
+        if !plan.fuzzy.isEmpty {
+            let one = plan.fuzzy[0]
+            lines.append("按尺寸+时间认出来 \(plan.fuzzy.count) 张：\(one.from) → \(one.to)")
+        }
         if !plan.missing.isEmpty { lines.append("找不到 \(plan.missing.count) 个文件（跳过）：\(plan.missing.prefix(3).joined(separator: "、"))\(plan.missing.count > 3 ? " 等" : "")") }
         a.informativeText = lines.joined(separator: "\n")
         a.addButton(withTitle: "导入")
@@ -1400,7 +1404,16 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         done.messageText = "导入了"
         done.informativeText = "配色 \(plan.colors.count) 个、标签 \(n) 张图"
         done.addButton(withTitle: "好")
-        done.runModal()
+        // 有对不上的，给个「存成 txt」让人回头自己找
+        if !plan.missing.isEmpty { done.addButton(withTitle: "存下没对上的…") }
+        if done.runModal() == .alertSecondButtonReturn {
+            let save = NSSavePanel()
+            save.nameFieldStringValue = "没对上的文件.txt"
+            save.allowedContentTypes = [.plainText]
+            if save.runModal() == .OK, let url = save.url {
+                try? plan.missingText().write(to: url, atomically: true, encoding: .utf8)
+            }
+        }
     }
 
     /// 导出标签清单（txt）：汇总表，可选再带一份「文件名 → 标签」映射

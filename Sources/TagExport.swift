@@ -12,13 +12,34 @@ enum TagExport {
         return out
     }
 
-    /// 每张图带哪些标签：文件名 · 标签（多个用逗号，跟导出清单里的写法一致）
+    static let dateFormat: DateFormatter = {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX")
+        f.dateFormat = "yyyy-MM-dd HH:mm"
+        return f
+    }()
+
+    /// 像素尺寸 + 修改时间：换机器后文件名对不上时，靠这两样认人
+    static func meta(_ url: URL) -> (w: Int, h: Int, date: String) {
+        var w = 0, h = 0
+        if let src = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any] {
+            w = props[kCGImagePropertyPixelWidth] as? Int ?? 0
+            h = props[kCGImagePropertyPixelHeight] as? Int ?? 0
+        }
+        let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
+        let d = attrs?[.modificationDate] as? Date
+        return (w, h, d.map { dateFormat.string(from: $0) } ?? "")
+    }
+
+    /// 每张图带哪些标签：文件名 · 标签 · 尺寸 · 修改时间
     static func mappingLines(_ files: [URL]) -> [String] {
-        var out = ["文件名\t标签"]
+        var out = ["文件名\t标签\t尺寸\t修改时间"]
         for f in files {
             let tags = PinRecords.tags(f.lastPathComponent)
             guard !tags.isEmpty else { continue }
-            out.append("\(f.lastPathComponent)\t\(tags.joined(separator: ","))")
+            let m = meta(f)
+            out.append("\(f.lastPathComponent)\t\(tags.joined(separator: ","))\t\(m.w)x\(m.h)\t\(m.date)")
         }
         return out
     }

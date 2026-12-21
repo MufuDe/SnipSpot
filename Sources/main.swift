@@ -1749,6 +1749,77 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             return
         }
 
+        if CommandLine.arguments.contains("--test-tagfuzzy") {
+            // 1.11.52 自检：文件名对不上时，靠「尺寸 + 修改时间」认人；老的两列格式照旧按名字认
+            let dir = URL(fileURLWithPath: NSTemporaryDirectory()).appendingPathComponent("snipspot-tagfuzzy-test")
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+            func makePNG(_ name: String, w: Int, h: Int, date: Date) -> URL {
+                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: w, pixelsHigh: h,
+                                           bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                           isPlanar: false, colorSpaceName: .deviceRGB,
+                                           bytesPerRow: 0, bitsPerPixel: 0)!
+                rep.size = NSSize(width: w, height: h)
+                NSGraphicsContext.saveGraphicsState()
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+                NSColor.systemTeal.setFill()
+                NSRect(x: 0, y: 0, width: w, height: h).fill()
+                NSGraphicsContext.restoreGraphicsState()
+                let url = dir.appendingPathComponent(name)
+                try? rep.representation(using: .png, properties: [:])?.write(to: url)
+                try? FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: url.path)
+                return url
+            }
+
+            let when = Date(timeIntervalSince1970: 1_766_000_000)
+            let real = makePNG("real.png", w: 60, h: 40, date: when)
+            let other = makePNG("other.png", w: 60, h: 40, date: when.addingTimeInterval(86400))
+            let stamp = TagExport.dateFormat.string(from: when)
+
+            PinRecords.setTags(real.lastPathComponent, ["项目A"])
+            let row = TagExport.mappingLines([real])
+            print("表头：\(row[0]) · \(row[0] == "文件名\t标签\t尺寸\t修改时间")")
+            print("数据行：\(row.count > 1 ? row[1] : "-") · \(row.count > 1 && row[1] == "real.png\t项目A\t60x40\t\(stamp)")")
+
+            // 清单里写的是旧名字（本机没有），尺寸+时间指向 real.png
+            let archived = "标签\t张数\t颜色\n项目A\t1\t蓝\n\n文件名\t标签\t尺寸\t修改时间\n"
+                + "old-name.png\t项目A\t60x40\t\(stamp)\n"
+                + "gone.png\t项目B\t60x40\t2020-01-01 00:00\n"
+            PinRecords.setTags(real.lastPathComponent, [])
+            PinRecords.setTags(other.lastPathComponent, [])
+
+            let p1 = TagImport.plan(archived, files: [real, other])
+            print("模糊认人 \(p1.fuzzy.count) 条（应 1）· \(p1.fuzzy.count == 1) \(p1.fuzzy.first.map { "\($0.from) → \($0.to)" } ?? "")")
+            print("认到的是 real.png · \(p1.fuzzy.first?.to == "real.png")")
+            print("要写 1 张 · \(p1.assigns.count == 1)")
+            print("gone.png 进 missing · \(p1.missing == ["gone.png"])")
+
+            // 时间差超过 2 分钟就不认
+            let far = "文件名\t标签\t尺寸\t修改时间\nold2.png\t项目A\t60x40\t\(TagExport.dateFormat.string(from: when.addingTimeInterval(600)))\n"
+            print("差 10 分钟不认 · \(TagImport.plan(far, files: [real]).missing.count == 1)")
+
+            // 尺寸不同也不认
+            let wrongSize = "文件名\t标签\t尺寸\t修改时间\nold3.png\t项目A\t600x400\t\(stamp)\n"
+            print("尺寸不同不认 · \(TagImport.plan(wrongSize, files: [real]).missing.count == 1)")
+
+            // 老格式（两列）照旧按文件名认
+            let legacy = "文件名\t标签\nreal.png\t项目C\n"
+            let p2 = TagImport.plan(legacy, files: [real])
+            print("老两列格式仍按名字认 · \(p2.assigns.count == 1 && p2.assigns.first?.url.lastPathComponent == "real.png")")
+
+            // 缺失清单的文案
+            print("缺失清单：\(p1.missingText().split(separator: "\n").count) 行 · \(p1.missingText().contains("gone.png\t本机没有同名文件"))")
+
+            TagImport.apply(p1)
+            print("写回后 real.png 的标签 · \(PinRecords.tags(real.lastPathComponent).joined(separator: ","))")
+            PinRecords.setTags(real.lastPathComponent, [])
+            PinRecords.setTags(other.lastPathComponent, [])
+            print("结束")
+            fflush(stdout)
+            NSApp.terminate(nil)
+            return
+        }
+
         if CommandLine.arguments.contains("--test-tagimport") {
             // 1.11.51 自检：读回清单 → 还原配色 + 把标签贴回文件 + 找不到的列出来
             let savedColors = Settings.tagColors
@@ -1793,7 +1864,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
             let a = dir.appendingPathComponent("alpha.png")
             let b = dir.appendingPathComponent("beta.png")
-            for u in [a, b] { try? Data().write(to: u) }
+            for u in [a, b] {
+                let rep = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 60, pixelsHigh: 40,
+                                           bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true,
+                                           isPlanar: false, colorSpaceName: .deviceRGB,
+                                           bytesPerRow: 0, bitsPerPixel: 0)!
+                rep.size = NSSize(width: 60, height: 40)
+                try? rep.representation(using: .png, properties: [:])?.write(to: u)
+            }
             PinRecords.setTags(a.lastPathComponent, ["项目A", "紧急"])
             PinRecords.setTags(b.lastPathComponent, ["项目A"])
 
@@ -1804,9 +1882,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             print("汇总行：\(summary[1])（应 \(want)）· \(summary[1] == want)")
 
             let map = TagExport.mappingLines([a, b])
-            print("映射表头：\(map[0])（应「文件名\t标签」）· \(map[0] == "文件名\t标签")")
-            print("映射行（按字典序）：\(map[1]) · \(map[1] == "alpha.png\t紧急,项目A")")
-            print("映射行 2：\(map[2]) · \(map[2] == "beta.png\t项目A")")
+            print("映射表头：\(map[0])（应四列）· \(map[0] == "文件名\t标签\t尺寸\t修改时间")")
+            print("映射行（按字典序）：\(map[1]) · \(map[1].hasPrefix("alpha.png\t紧急,项目A\t60x40\t"))")
+            print("映射行 2：\(map[2]) · \(map[2].hasPrefix("beta.png\t项目A\t60x40\t"))")
 
             let only = TagExport.body(counts: counts, files: [a, b], withMapping: false)
             print("不带映射时 2 行（表头+2 标签）· \(only.split(separator: "\n").count == 3 && !only.contains("\t\n"))")
@@ -1816,6 +1894,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
             let out = dir.appendingPathComponent("标签清单.txt")
             print("写盘成功 · \(TagExport.write(full, to: out)) 字节 \((try? Data(contentsOf: out).count) ?? -1)")
+            print("表头四列写到盘上 · \((try? String(contentsOf: out, encoding: .utf8))?.contains("文件名\t标签\t尺寸\t修改时间") == true)")
 
             PinRecords.setTags(a.lastPathComponent, [])
             PinRecords.setTags(b.lastPathComponent, [])

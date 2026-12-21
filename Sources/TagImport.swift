@@ -11,12 +11,13 @@ enum TagImport {
         var tags: [String]
         var size: String        // "600x400"，没有就是空
         var date: String        // "yyyy-MM-dd HH:mm"，没有就是空
+        var hash: String        // 8×8 均值哈希，16 个十六进制字符
     }
 
     struct Plan {
         var colors: [(tag: String, key: String)] = []      // 需要落库的配色（只收和现在不一致的）
         var assigns: [(url: URL, tags: [String])] = []     // 需要写回标签的文件
-        var fuzzy: [(from: String, to: String)] = []       // 文件名对不上、靠尺寸+时间认出来的
+        var fuzzy: [(from: String, to: String, by: String)] = []   // 文件名对不上、靠指纹或尺寸+时间认出来的
         var missing: [String] = []                         // 清单里有、本机找不到的文件名
         var newTags: [String] = []                         // 本机从没出现过的标签名
         var empty: Bool { colors.isEmpty && assigns.isEmpty }
@@ -55,7 +56,8 @@ enum TagImport {
                 mapping.append(Row(name: name,
                                    tags: Array(Set(tags)).sorted(),
                                    size: cols.count >= 3 ? cols[2].trimmingCharacters(in: .whitespaces) : "",
-                                   date: cols.count >= 4 ? cols[3].trimmingCharacters(in: .whitespaces) : ""))
+                                   date: cols.count >= 4 ? cols[3].trimmingCharacters(in: .whitespaces) : "",
+                                   hash: cols.count >= 5 ? cols[4].trimmingCharacters(in: .whitespaces) : ""))
             } else {
                 guard cols.count >= 2 else { continue }
                 let tag = cols[0].trimmingCharacters(in: .whitespaces)
@@ -94,8 +96,9 @@ enum TagImport {
         var byName: [String: URL] = [:]
         for f in files { byName[f.lastPathComponent.lowercased()] = f }
         var claimed = Set<String>()
-        // 本机每张图的尺寸 + 时间，后面文件名对不上时挨个试
-        let metas = files.map { (url: $0, size: sizeText($0), date: dateText($0)) }
+        // 本机每张图的尺寸 + 时间 + 指纹，后面文件名对不上时挨个试
+        let metas = files.map { (url: $0, size: sizeText($0), date: dateText($0),
+                                 hash: TagExport.fingerprint($0)) }
 
         for (tag, colorName) in parsed.colors {
             if !existing.contains(tag) { plan.newTags.append(tag) }
@@ -108,13 +111,24 @@ enum TagImport {
             for t in row.tags where !existing.contains(t) && !plan.newTags.contains(t) { plan.newTags.append(t) }
 
             var target = byName[row.name.lowercased()]
+            // 二级：指纹（最硬，跟文件名/时间无关）；三级：尺寸 + 时间
+            if target == nil, !row.hash.isEmpty, row.hash.count == 16 {
+                if let hit = metas.first(where: { m in
+                    !m.hash.isEmpty && TagExport.distance(m.hash, row.hash) <= 8
+                        && !claimed.contains(m.url.lastPathComponent.lowercased())
+                }) {
+                    target = hit.url
+                    let d = TagExport.distance(hit.hash, row.hash)
+                    plan.fuzzy.append((row.name, hit.url.lastPathComponent, "指纹差 \(d) 位"))
+                }
+            }
             if target == nil, !row.size.isEmpty, !row.date.isEmpty {
                 if let hit = metas.first(where: { m in
                     m.size == row.size && nearInTime(m.date, row.date)
                         && !claimed.contains(m.url.lastPathComponent.lowercased())
                 }) {
                     target = hit.url
-                    plan.fuzzy.append((row.name, hit.url.lastPathComponent))
+                    plan.fuzzy.append((row.name, hit.url.lastPathComponent, "尺寸+时间"))
                 }
             }
             guard let url = target else { plan.missing.append(row.name); continue }

@@ -1390,7 +1390,7 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         if !plan.newTags.isEmpty { lines.append("其中新标签：\(plan.newTags.joined(separator: "、"))") }
         if !plan.fuzzy.isEmpty {
             let one = plan.fuzzy[0]
-            lines.append("按尺寸+时间认出来 \(plan.fuzzy.count) 张：\(one.from) → \(one.to)")
+            lines.append("靠\(one.by)认出来 \(plan.fuzzy.count) 张：\(one.from) → \(one.to)")
         }
         if !plan.missing.isEmpty { lines.append("找不到 \(plan.missing.count) 个文件（跳过）：\(plan.missing.prefix(3).joined(separator: "、"))\(plan.missing.count > 3 ? " 等" : "")") }
         a.informativeText = lines.joined(separator: "\n")

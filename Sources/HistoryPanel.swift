@@ -1197,6 +1197,15 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
         let admin = NSMenuItem(title: "管理标签…", action: #selector(menuManageTags), keyEquivalent: "")
         admin.target = self
         tagMenu.addItem(admin)
+
+        // 把标签体系本身导成 txt：换机器 / 备份时用得上（tag 0=只汇总，1=带每张图的映射）
+        tagMenu.addItem(.separator())
+        for (title, flag) in [("导出标签清单…", 0), ("导出标签清单（含每张图的映射）…", 1)] {
+            let it = NSMenuItem(title: title, action: #selector(menuExportTags(_:)), keyEquivalent: "")
+            it.target = self
+            it.tag = flag
+            tagMenu.addItem(it)
+        }
         let tagRoot = NSMenuItem(title: "标签", action: nil, keyEquivalent: "")
         tagRoot.submenu = tagMenu
         menu.addItem(tagRoot)
@@ -1341,6 +1350,46 @@ final class HistoryPanelController: NSWindowController, NSWindowDelegate {
 
     private func selectedFiles() -> [URL] {
         selected.sorted().compactMap { urls.indices.contains($0) ? urls[$0] : nil }
+    }
+
+    /// 导出标签清单（txt）：汇总表，可选再带一份「文件名 → 标签」映射
+    @objc func menuExportTags(_ sender: NSMenuItem) {
+        let withMapping = sender.tag == 1
+        let counts = PinRecords.tagCounts()
+        guard !counts.isEmpty else {
+            let a = NSAlert()
+            a.messageText = "还没有标签"
+            a.informativeText = "先给几张截屏打上标签，再来导出。"
+            a.addButton(withTitle: "知道了")
+            a.runModal()
+            return
+        }
+        let panel = NSSavePanel()
+        panel.title = withMapping ? "导出标签清单（含映射）" : "导出标签清单"
+        panel.nameFieldStringValue = TagExport.defaultName(withMapping: withMapping)
+        panel.canCreateDirectories = true
+        panel.allowedContentTypes = [.plainText]
+        SaveDir.apply(to: panel, fallback: FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first)
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+
+        let body = TagExport.body(counts: counts, files: History.files(), withMapping: withMapping)
+        guard TagExport.write(body, to: url) else {
+            let a = NSAlert()
+            a.messageText = "写不出来"
+            a.informativeText = "看看这个位置有没有写权限：\(url.deletingLastPathComponent().path)"
+            a.addButton(withTitle: "知道了")
+            a.runModal()
+            return
+        }
+        SaveDir.note(url)
+        let rows = withMapping ? TagExport.mappingLines(History.files()).count - 1 : 0
+        let a = NSAlert()
+        a.messageText = "导出好了"
+        a.informativeText = withMapping
+            ? "\(counts.count) 个标签、\(rows) 张图的映射 → \(url.lastPathComponent)"
+            : "\(counts.count) 个标签 → \(url.lastPathComponent)"
+        a.addButton(withTitle: "好")
+        a.runModal()
     }
 
     /// 目标目录里重名就加 -1、-2

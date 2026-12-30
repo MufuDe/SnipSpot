@@ -570,10 +570,10 @@ keepOriginals=true 时裁剪未删备份：true
 保存对话框（截图另存为 / 贴图另存为 / 视频导出 / 诊断包另存）以前每次都从「图片」「影片同级目录」重来，现在统一走 `SaveDir`：默认沿用上次存到的目录，目录被删或盘拔了就自动回落默认目录，不会指到一个不存在的地方。设置 → 通用 → 外观里新增「保存对话框记住上次的位置」，关掉就回到老行为。自检 `--test-savedir`：
 
 ```
-记住开 + 目录存在 → /Users/chendechuan/Documents
+记住开 + 目录存在 → ~/Documents
 记住开 + 目录不存在 → /tmp            （回落 fallback）
 记住关 → /tmp                          （回落 fallback）
-note 后 lastSaveDir=/Users/chendechuan/Documents
+note 后 lastSaveDir=~/Documents
 ```
 
 顺带修 `commitPin` 的顺序：先挂新历史文件再 `setImage`，否则回写会把「原来那张」的历史也覆盖掉。

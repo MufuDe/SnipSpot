@@ -73,6 +73,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var autoPruneTimer: Timer?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        AppUpdater.shared.autoCheckIfDue()
         // 托盘常驻：关掉最后一个窗口（比如贴图窗口）时不要被系统"自动终止"掉进程
         ProcessInfo.processInfo.disableAutomaticTermination("SnipSpot 需要常驻菜单栏")
         ProcessInfo.processInfo.disableSuddenTermination()
@@ -3635,6 +3636,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             addItem(menu, "自检…", "selfcheck", #selector(showSelfCheck))
         case "perm":
             addItem(menu, "检查屏幕录制权限…", "perm", #selector(checkPermission))
+        case "checkupdate":
+            addItem(menu, "检查更新…", "checkupdate", #selector(checkForUpdates))
         case "about":
             addItem(menu, "关于 SnipSpot", "about", #selector(showAbout))
         default:
@@ -4279,6 +4282,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openSettings() {
         SettingsWindowController.show()
     }
+
+    @objc private func checkForUpdates() { AppUpdater.shared.checkManual() }
 
     @objc private func showAbout() {
         let a = NSAlert()

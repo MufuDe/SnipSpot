@@ -58,6 +58,7 @@ enum MenuCatalog {
             Item(id: "diag", title: "快捷键诊断…", shortcut: nil),
             Item(id: "selfcheck", title: "自检…", shortcut: nil),
             Item(id: "perm", title: "检查屏幕录制权限…", shortcut: nil),
+            Item(id: "checkupdate", title: "检查更新…", shortcut: nil),
             Item(id: "about", title: "关于 SnipSpot", shortcut: nil)
         ])
     ]

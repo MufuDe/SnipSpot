@@ -3638,6 +3638,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             addItem(menu, "检查屏幕录制权限…", "perm", #selector(checkPermission))
         case "checkupdate":
             addItem(menu, "检查更新…", "checkupdate", #selector(checkForUpdates))
+        case "updatesettings":
+            addItem(menu, "更新设置…", "updatesettings", #selector(showUpdateSettings))
         case "about":
             addItem(menu, "关于 SnipSpot", "about", #selector(showAbout))
         default:
@@ -4284,6 +4286,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func checkForUpdates() { AppUpdater.shared.checkManual() }
+
+    @objc private func showUpdateSettings() { AppUpdater.shared.showSettings() }
 
     @objc private func showAbout() {
         let a = NSAlert()
